@@ -386,7 +386,7 @@ public sealed unsafe class FcChestManager
 
     /// <summary>
     /// Withdraw <paramref name="amount"/> of an item (NQ first, then HQ) for another plugin with nobody at
-    /// the keyboard: tabs not viewed this session are loaded by switching the chest to them, the snapshot's
+    /// the keyboard: tabs not read yet (<see cref="IsPageRead"/>) are loaded by switching the chest to them, the snapshot's
     /// <paramref name="likelyPages"/> first and then every other tab, until the loaded tabs hold the amount
     /// or none is left; then the withdraw runs on the move queue like any other, from every loaded tab that
     /// holds the item. False, with the reason in <see cref="LastOperation"/>, when it cannot start — including
@@ -406,7 +406,7 @@ public sealed unsafe class FcChestManager
             return false;
         }
 
-        var unloaded = ChestTabSearch.Order(likelyPages, IsPageLoaded);
+        var unloaded = ChestTabSearch.Order(likelyPages, IsPageRead);
         if (ChestTabSearch.Done(LoadedUnits(itemId), amount, unloaded.Count))
             return QueueFetch(itemId, amount, []);
 
@@ -417,6 +417,9 @@ public sealed unsafe class FcChestManager
         Status = $"looking for {ItemName(itemId)} in the chest…";
         return true;
     }
+
+    /// <summary>Loaded with its items in memory, see <see cref="ChestTabSearch.IsRead"/>.</summary>
+    private bool IsPageRead(int page) => ChestTabSearch.IsRead(IsPageLoaded(page), ReadInvStacks(PageType(page)).Count);
 
     /// <summary>Units of the item, any quality, on the tabs loaded right now.</summary>
     private int LoadedUnits(uint itemId) =>
@@ -445,15 +448,15 @@ public sealed unsafe class FcChestManager
     /// <summary>
     /// One step of a fetch's tab search per call: pick the next unloaded tab, switch the chest to it (the
     /// game's own tab click), wait for its contents to load — that is the proof the switch worked — and look
-    /// again. A tab that does not load in 4s is skipped (it may not exist in this chest) rather than ending
-    /// the fetch.
+    /// again. A tab that does not load in 4s is skipped (it may not exist in this chest), and one that loads
+    /// with nothing on it is taken as empty, rather than ending the fetch.
     /// </summary>
     private void DriveFetchSearch(DateTime nowUtc)
     {
         var search = _fetchSearch!;
         if (_fetchTab < 0)
         {
-            while (search.Pages.Count > 0 && IsPageLoaded(search.Pages.Peek()))
+            while (search.Pages.Count > 0 && IsPageRead(search.Pages.Peek()))
                 search.Pages.Dequeue();
 
             if (ChestTabSearch.Done(LoadedUnits(search.ItemId), search.Amount, search.Pages.Count))
@@ -476,7 +479,7 @@ public sealed unsafe class FcChestManager
             return; // the closed-chest abort in Update ends the search
 
         var unit = (AtkUnitBase*)addon.Address;
-        if (IsPageLoaded(_fetchTab))
+        if (IsPageRead(_fetchTab))
         {
             _log.Debug("FC chest: tab {0} loaded for a fetch (radio says {1}, value 2 says {2})",
                 _fetchTab, FcChestUi.CurrentPage(unit), FcChestUi.TabValue(unit));
@@ -494,9 +497,18 @@ public sealed unsafe class FcChestManager
 
         if (nowUtc > _fetchTabDeadlineUtc)
         {
-            _log.Debug("FC chest: tab {0} did not load in 4s — skipped (radio says {1}, value 2 says {2})",
-                _fetchTab, FcChestUi.CurrentPage(unit), FcChestUi.TabValue(unit));
-            search.NoLoad.Add(_fetchTab);
+            if (IsPageLoaded(_fetchTab))
+            {
+                _log.Debug("FC chest: tab {0} still empty after 4s — taken as empty (radio says {1}, value 2 says {2})",
+                    _fetchTab, FcChestUi.CurrentPage(unit), FcChestUi.TabValue(unit));
+            }
+            else
+            {
+                _log.Debug("FC chest: tab {0} did not load in 4s — skipped (radio says {1}, value 2 says {2})",
+                    _fetchTab, FcChestUi.CurrentPage(unit), FcChestUi.TabValue(unit));
+                search.NoLoad.Add(_fetchTab);
+            }
+
             _fetchTab = -1;
         }
     }

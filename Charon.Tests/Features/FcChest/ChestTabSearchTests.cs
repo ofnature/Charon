@@ -38,6 +38,23 @@ public sealed class ChestTabSearchTests
     }
 
     [Fact]
+    public void ALoadedTabWithNothingOnItIsNotReadYet()
+    {
+        Assert.True(ChestTabSearch.IsRead(loaded: true, stacks: 12));
+        Assert.False(ChestTabSearch.IsRead(loaded: true, stacks: 0)); // right after a login: items not here yet
+        Assert.False(ChestTabSearch.IsRead(loaded: false, stacks: 0));
+    }
+
+    [Fact]
+    public void AfterALogin_EveryTabIsLookedAt_TheSnapshotsGuessFirst()
+    {
+        // Five tabs loaded, none with anything on it yet (2026-11-25): the fetch still switches to each.
+        var order = ChestTabSearch.Order([4], page => ChestTabSearch.IsRead(loaded: true, stacks: 0));
+
+        Assert.Equal(new[] { 4, 1, 2, 3, 5 }, order);
+    }
+
+    [Fact]
     public void StopsWhenTheLoadedTabsHoldEnough_OrNothingIsLeftToLoad()
     {
         Assert.True(ChestTabSearch.Done(loadedUnits: 5, amount: 5, tabsLeft: 3));
