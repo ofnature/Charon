@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -48,6 +49,21 @@ public sealed unsafe class AutoLoginService : IDisposable
         "the game could not verify the login (lobby error 13100) — the session from the launcher has expired, "
         + "so this client has to be closed and started again from the launcher";
 
+    /// <summary>
+    /// "The lobby server connection has encountered an error." — Error sheet row 13001, shown on the box
+    /// as 5006. Once a client has it, only a fresh client gets past it (seen 2026-11-25: Korha's client
+    /// failed the lobby every four seconds for two hours while Saar, on the same PC, logged in that
+    /// minute; the user confirms exiting is the only fix). So this one code is NOT rewritten: the game
+    /// closes itself as it would without the hook, and Charon closes it if it has not a few seconds later.
+    /// </summary>
+    private const uint LobbyConnectionErrorCode = 13001;
+
+    private const string LobbyConnectionReason =
+        "the lobby server connection failed (error 5006) — only a fresh client gets past that, so the client was closed";
+
+    /// <summary>How long the game is given to close itself after error 5006 before Charon closes it.</summary>
+    private static readonly TimeSpan LobbyCloseGrace = TimeSpan.FromSeconds(5);
+
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan ConflictInterval = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ConfirmWindow = TimeSpan.FromSeconds(15);
@@ -83,6 +99,8 @@ public sealed unsafe class AutoLoginService : IDisposable
     private bool _titleReady;
     private KnownCharacter? _remembered;
     private bool _authErrorSeen;
+    private bool _lobbyConnectionSeen;
+    private DateTime? _closeClientUtc;
     private DateTime _nextRememberUtc;
 
     public AutoLoginService(IClientState clientState, IGameGui gameGui, IObjectTable objectTable,
@@ -220,6 +238,21 @@ public sealed unsafe class AutoLoginService : IDisposable
         {
             _nextConflictUtc = nowUtc + ConflictInterval;
             _viwiConflict = ViwiAutoLoginOn();
+        }
+
+        if (_lobbyConnectionSeen)
+        {
+            _lobbyConnectionSeen = false;
+            _lastResult = LastFailure = LobbyConnectionReason;
+            _closeClientUtc ??= nowUtc + LobbyCloseGrace;
+            _policy.Disarm();
+        }
+
+        if (_closeClientUtc is { } closeAt && nowUtc >= closeAt && !_clientState.IsLoggedIn)
+        {
+            _log.Warning("Auto login: error 5006 and the game is still open — closing the client");
+            Process.GetCurrentProcess().Kill();
+            return;
         }
 
         // An expired session ends the run at once, with the reason on the login window: trying again
@@ -622,7 +655,14 @@ public sealed unsafe class AutoLoginService : IDisposable
                 if ((code & 0xFFFF) == AuthErrorCode)
                     _authErrorSeen = true;
 
-                if (code > 0 && _config.AutoLoginEnabled && _config.AutoLoginKeepClientOpen && !_viwiConflict)
+                var keepOpen = code > 0 && _config.AutoLoginEnabled && _config.AutoLoginKeepClientOpen && !_viwiConflict;
+                if (keepOpen && (code & 0xFFFF) == LobbyConnectionErrorCode)
+                {
+                    _lobbyConnectionSeen = true;
+                    _log.Warning("Auto login: lobby error 13001 (shown as 5006) — left to the game, which closes the client; "
+                                 + "only a fresh client gets past it");
+                }
+                else if (keepOpen)
                 {
                     Marshal.WriteInt64(a3 + 8, HarmlessErrorCode);
                     _log.Info($"Auto login: lobby error {code & 0xFFFF} — kept the client open");

@@ -1102,7 +1102,9 @@ public sealed class MainWindow : Window
             }
             CharonTheme.HelpMarker("The game normally closes itself on a lobby error (2002 and friends),\n"
                                    + "which ends any attempt to get back in while servers are struggling.\n"
-                                   + "This makes it show the error and return to the title screen instead.");
+                                   + "This makes it show the error and return to the title screen instead.\n"
+                                   + "Except error 5006 (the lobby server connection failed): only a fresh\n"
+                                   + "client gets past that one, so the client is closed.");
             ImGui.Unindent();
         }
 
