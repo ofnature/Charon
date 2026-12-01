@@ -134,6 +134,9 @@ public sealed class MainWindow : Window
     private readonly Func<string> _navStatus;
     private readonly Func<string> _qolStatus;
     private readonly Func<string> _frameStatus;
+    private readonly FrameLimiter _frameLimiter;
+    private string _frameImportNote = string.Empty;
+    private bool _saveFrameLimit;
     private readonly BotRenderProfile _botRender;
     private readonly PerfRecorder _perf;
     private readonly WindowDockService _windowDock;
@@ -253,6 +256,7 @@ public sealed class MainWindow : Window
         Action openVariantGuide,
         Action<bool> setMinimized,
         Func<string> frameStatus,
+        FrameLimiter frameLimiter,
         BotRenderProfile botRender,
         PerfRecorder perf,
         WindowDockService windowDock,
@@ -315,6 +319,7 @@ public sealed class MainWindow : Window
         _openVariantGuide = openVariantGuide;
         _setMinimized = setMinimized;
         _frameStatus = frameStatus;
+        _frameLimiter = frameLimiter;
         _botRender = botRender;
         _perf = perf;
         _windowDock = windowDock;
@@ -1105,6 +1110,31 @@ public sealed class MainWindow : Window
                                    + "This makes it show the error and return to the title screen instead.\n"
                                    + "Except error 5006 (the lobby server connection failed): only a fresh\n"
                                    + "client gets past that one, so the client is closed.");
+
+            var relaunchId = _autoLogin.RelaunchContentId;
+            var relaunch = _config.AutoRelaunchFor(relaunchId);
+            ImGui.BeginDisabled(relaunchId == 0);
+            if (ImGui.Checkbox("Start the client again after error 5006 (this character)##autologin", ref relaunch))
+            {
+                _config.AutoRelaunchByCharacter[relaunchId] = relaunch;
+                _save();
+            }
+            ImGui.EndDisabled();
+            CharonTheme.HelpMarker("If error 5006 closes the client while Charon is logging this character\n"
+                                   + "in, start XIVLauncher again with this client's own folder, then log the\n"
+                                   + "same character back in.\n\n"
+                                   + "XIVLauncher does the account login, so turn on 'Log in automatically'\n"
+                                   + "there, with the right account selected and its password saved. Charon\n"
+                                   + "never sees the password. If the launcher shows an error or needs a\n"
+                                   + "one-time code, it waits for you.\n\n"
+                                   + "Waits 1, 3, 5, 10, then 15 minutes (plus up to 45 seconds, so clients\n"
+                                   + "do not all log in together), then stays closed. While it waits there is\n"
+                                   + "a minimised 'Charon relaunch' window: close it to cancel. Starting the\n"
+                                   + "client yourself cancels it too.\n\n"
+                                   + "Does nothing if two clients have run from the same launcher folder this\n"
+                                   + "session, because the launcher could log the wrong account in.");
+            if (relaunch)
+                DrawStatusLine(ScrambleIn(_autoLogin.RelaunchStatus), CharonTheme.TextDim);
             ImGui.Unindent();
         }
 
@@ -3226,6 +3256,7 @@ public sealed class MainWindow : Window
         if (TweakGroup("In duties")) DrawTweaksDuties();
         if (TweakGroup("Dialogue and hand-ins")) DrawTweaksDialogue();
         if (TweakGroup("Mouse cursor")) DrawTweaksCursor();
+        if (TweakGroup("Frame rate")) DrawFrameLimitBlock();
         if (TweakGroup("Background clients")) DrawTweaksBackground();
     }
 
@@ -3272,6 +3303,8 @@ public sealed class MainWindow : Window
         CharonTheme.HelpMarker("Shows this client's frame rate beside the game's clock, refreshed once a\n"
                                + "second. It counts every frame, so a client in the background shows the\n"
                                + "rate it is really running at.\n\n"
+                               + "It is green while the frame limiter is holding a limit. Click it to switch\n"
+                               + "the foreground limit on or off.\n\n"
                                + "Dalamud's own settings (Server Info Bar) can also hide or reorder it.");
 
         var dock = _config.EdgeDockEnabled;
@@ -4106,6 +4139,172 @@ public sealed class MainWindow : Window
             _afkGuard.StuckNudges > 0 ? CharonTheme.StatusYellow : CharonTheme.TextDim);
     }
 
+    private void DrawFrameLimitBlock()
+    {
+        var contentId = _localContentId();
+        var setting = _config.FrameLimitFor(contentId);
+        using var disabled = ImRaii.Disabled(contentId == 0);
+
+        var background = setting.BackgroundEnabled;
+        if (ImGui.Checkbox("Background limit (this character)##framelimit", ref background))
+        {
+            setting.BackgroundEnabled = background;
+            _save();
+        }
+
+        CharonTheme.HelpMarker("Holds this client to the rate below once its window has been in the\n"
+                               + "background (or minimised) for 3 seconds. Clicking into the window ends it\n"
+                               + "at once, and it never applies to loading screens.\n\n"
+                               + "Every plugin, the rotation and the boss AI included, decides once per\n"
+                               + "frame, so a low number also slows how fast a bot reacts.\n\n"
+                               + "The game's own \"limit frame rate when inactive\" still applies if it is on\n"
+                               + "in System Configuration: turn it off there to get the full rate.");
+
+        if (background)
+        {
+            ImGui.Indent();
+            var fps = FrameLimitPolicy.ClampBackground(setting.BackgroundFps);
+            if (FpsSlider("Background", ref fps, FrameLimitPolicy.MinBackground, FrameLimitPolicy.MaxBackground))
+                setting.BackgroundFps = fps;
+
+            var full = setting.BackgroundFullInCombat;
+            if (ImGui.Checkbox("Full speed in combat##framelimit", ref full))
+            {
+                setting.BackgroundFullInCombat = full;
+                _save();
+            }
+
+            CharonTheme.HelpMarker("No background limit while this toon is in combat, or for 10 seconds\n"
+                                   + "after, so a gap between pulls changes nothing.");
+            ImGui.Unindent();
+        }
+
+        var foreground = setting.ForegroundEnabled;
+        if (ImGui.Checkbox("Foreground limit (this character)##framelimit", ref foreground))
+        {
+            setting.ForegroundEnabled = foreground;
+            _save();
+        }
+
+        CharonTheme.HelpMarker("Holds this client to one of three rates while you are playing it. The\n"
+                               + "table says which one each activity uses. If several are going on, the\n"
+                               + "highest choice wins; if none are, the base limit is used.\n\n"
+                               + "A high-end duty uses its own row, not the Duties row.\n\n"
+                               + "It can only lower the rate: the game's or your graphics driver's own\n"
+                               + "limit still applies if it is lower.");
+
+        if (foreground)
+        {
+            ImGui.Indent();
+            var lower = FrameLimitPolicy.ClampForeground(setting.Lower);
+            if (FpsSlider("Lower limit", ref lower, FrameLimitPolicy.MinForeground, FrameLimitPolicy.MaxForeground))
+                setting.Lower = lower;
+            var middle = FrameLimitPolicy.ClampForeground(setting.Base);
+            if (FpsSlider("Base limit", ref middle, FrameLimitPolicy.MinForeground, FrameLimitPolicy.MaxForeground))
+                setting.Base = middle;
+            var upper = FrameLimitPolicy.ClampForeground(setting.Upper);
+            if (FpsSlider("Upper limit", ref upper, FrameLimitPolicy.MinForeground, FrameLimitPolicy.MaxForeground))
+                setting.Upper = upper;
+
+            DrawFrameConditions(setting);
+            ImGui.Unindent();
+        }
+
+        if (_frameLimiter.HasChillFrames)
+        {
+            if (ImGui.SmallButton("Copy my Chill Frames settings##framelimit"))
+                ImportChillFrames(setting);
+            CharonTheme.HelpMarker("Copies the three limits, the choice for each activity and the idle rate\n"
+                                   + "(as the background limit) to this character. Neither limit is switched\n"
+                                   + "on or off.\n\n"
+                                   + "Turn Chill Frames off afterwards. While both are running, the lower of\n"
+                                   + "the two limits applies.");
+            if (_frameImportNote.Length > 0)
+                DrawStatusLine(_frameImportNote, CharonTheme.TextDim);
+        }
+
+        if (_saveFrameLimit)
+        {
+            _saveFrameLimit = false;
+            _save();
+        }
+
+        DrawStatusLine(_frameLimiter.Status, CharonTheme.TextDim);
+    }
+
+    private bool FpsSlider(string label, ref int fps, int min, int max)
+    {
+        ImGui.SetNextItemWidth(200f);
+        var changed = ImGui.SliderInt($"{label}##framelimit", ref fps, min, max, "%d fps", ImGuiSliderFlags.AlwaysClamp);
+        _saveFrameLimit |= ImGui.IsItemDeactivatedAfterEdit();
+        return changed;
+    }
+
+    private void DrawFrameConditions(CharonConfig.FrameLimitSetting setting)
+    {
+        var choice = setting.ToChoice();
+        if (!ImGui.BeginTable("##framelimitconditions", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit))
+            return;
+
+        ImGui.TableSetupColumn("Activity");
+        ImGui.TableSetupColumn("Now");
+        ImGui.TableSetupColumn("Limit");
+        ImGui.TableHeadersRow();
+        foreach (var condition in Enum.GetValues<FrameCondition>())
+        {
+            ImGui.TableNextRow();
+            ImGui.TableNextColumn();
+            ImGui.TextUnformatted(FrameLimitPolicy.Label(condition));
+            ImGui.TableNextColumn();
+            var active = _frameLimiter.IsActive(condition);
+            ImGui.TextColored(active ? CharonTheme.AccentMint : CharonTheme.TextDim, active ? "active" : "-");
+            ImGui.TableNextColumn();
+            ImGui.SetNextItemWidth(170f);
+            var current = FrameLimitPolicy.TargetFor(choice, condition);
+            if (ImGui.BeginCombo($"##framelimit{condition}", TargetLabel(setting, current)))
+            {
+                foreach (var target in Enum.GetValues<FrameLimitTarget>())
+                {
+                    if (!ImGui.Selectable(TargetLabel(setting, target), target == current))
+                        continue;
+                    setting.Targets[condition] = target;
+                    _save();
+                }
+
+                ImGui.EndCombo();
+            }
+        }
+
+        ImGui.EndTable();
+    }
+
+    private static string TargetLabel(CharonConfig.FrameLimitSetting setting, FrameLimitTarget target) => target switch
+    {
+        FrameLimitTarget.Lower => $"Lower ({FrameLimitPolicy.ClampForeground(setting.Lower)} fps)",
+        FrameLimitTarget.Base => $"Base ({FrameLimitPolicy.ClampForeground(setting.Base)} fps)",
+        FrameLimitTarget.Upper => $"Upper ({FrameLimitPolicy.ClampForeground(setting.Upper)} fps)",
+        _ => "No limit",
+    };
+
+    private void ImportChillFrames(CharonConfig.FrameLimitSetting setting)
+    {
+        if (_frameLimiter.ReadChillFrames() is not { } theirs)
+        {
+            _frameImportNote = "Chill Frames' settings could not be read; nothing was changed";
+            return;
+        }
+
+        setting.Lower = FrameLimitPolicy.ClampForeground(theirs.Lower ?? setting.Lower);
+        setting.Base = FrameLimitPolicy.ClampForeground(theirs.Base ?? setting.Base);
+        setting.Upper = FrameLimitPolicy.ClampForeground(theirs.Upper ?? setting.Upper);
+        setting.BackgroundFps = FrameLimitPolicy.ClampBackground(theirs.Background ?? setting.BackgroundFps);
+        foreach (var (condition, target) in theirs.Targets)
+            setting.Targets[condition] = target;
+        _save();
+        _frameImportNote = $"copied: lower {setting.Lower}, base {setting.Base}, upper {setting.Upper}, "
+                           + $"background {setting.BackgroundFps}, {theirs.Targets.Count} activities";
+    }
+
     private void DrawBotRenderBlock()
     {
         var contentId = _localContentId();
@@ -4156,7 +4355,9 @@ public sealed class MainWindow : Window
             CharonTheme.HelpMarker("Turns on the game's own \"limit frame rate when inactive\" for this client.\n"
                                    + "Every plugin, the rotation and the boss AI included, decides once per\n"
                                    + "frame, so this also slows how fast the bot reacts. The Frames line on the\n"
-                                   + "Debug page shows the rate it actually gives.");
+                                   + "Debug page shows the rate it actually gives.\n\n"
+                                   + "Not used while the background limit under Frame rate is on: together\n"
+                                   + "they would run slower than that slider says.");
 
             var fewer = setting.FewerCharacters;
             if (ImGui.Checkbox("Fewest characters on screen##botrender", ref fewer))
@@ -4410,12 +4611,14 @@ public sealed class MainWindow : Window
         DrawStatusLine($"Nav: {_navStatus()}");
         DrawStatusLine($"QoL: {_qolStatus()}");
         DrawStatusLine($"Frames: {_frameStatus()}");
+        DrawStatusLine($"Frame limiter: {_frameLimiter.Status}");
         DrawStatusLine($"Bot render: {_botRender.Status}");
         DrawStatusLine($"Character panel: {_characterPanel.Status}");
         DrawStatusLine($"Player range: {_playerRange.Status}");
         DrawStatusLine($"Perf capture: {_perf.Status}");
         DrawStatusLine($"Window dock: {_windowDock.Status}");
         DrawStatusLine($"Auto login: {ScrambleIn(_autoLogin.Status)}");
+        DrawStatusLine($"Relaunch: {ScrambleIn(_autoLogin.RelaunchStatus)}");
         DrawStatusLine($"Loot: {_lootStatus()}");
         DrawStatusLine($"Leveling: {_levelingStatus()}");
         // Reading the line IS the refresh — the reader is lazy and nothing else polls it here.

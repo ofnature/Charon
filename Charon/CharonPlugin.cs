@@ -30,7 +30,7 @@ namespace Charon;
 
 public sealed class CharonPlugin : IDalamudPlugin
 {
-    public const string PluginVersion = "0.1.72";
+    public const string PluginVersion = "0.1.73";
     private const string CommandName = "/charon";
 
     /// <summary>
@@ -268,6 +268,7 @@ public sealed class CharonPlugin : IDalamudPlugin
     private readonly AfkGuard _afkGuard;
     private readonly FrameWatch _frameWatch;
     private readonly FpsDtr _fpsDtr;
+    private readonly FrameLimiter _frameLimiter;
     private readonly CharacterPanelService _characterPanel;
     private readonly PlayerDrawLimiter _playerRange;
     private readonly BotRenderProfile _botRender;
@@ -571,7 +572,9 @@ public sealed class CharonPlugin : IDalamudPlugin
         _retainerGear = new RetainerGearService(gameGui, dataManager, log, _gear, _retainers, _retainerContents,
             _retainerPlanner, _config, SaveConfig, () => _jobLevels.LocalContentId, () => _ventureRunner.Armed, chatGui);
         _frameWatch = new FrameWatch(gameConfig, condition, pluginInterface);
-        _fpsDtr = new FpsDtr(dtrBar, () => _config.FpsDtrEnabled, log);
+        _frameLimiter = new FrameLimiter(condition, clientState, dataManager, pluginInterface, _config,
+            () => _jobLevels.LocalContentId, _frameWatch, () => _botRender!.InCombat, () => _perf!.SweepRunning);
+        _fpsDtr = new FpsDtr(dtrBar, () => _config.FpsDtrEnabled, _frameLimiter, ToggleForegroundLimit, log);
         _characterPanel = new CharacterPanelService(addonLifecycle, keyState, pluginInterface, sigScanner,
             dataManager, gameGui, objectTable, _config, log);
         _playerRange = new PlayerDrawLimiter(objectTable, targetManager, clientState, condition,
@@ -689,6 +692,7 @@ public sealed class CharonPlugin : IDalamudPlugin
             () => _variantGuide!.IsOpen = true,
             SetMainMinimized,
             () => $"{_frameWatch.Status} · server bar: {_fpsDtr.Status}",
+            _frameLimiter,
             _botRender,
             _perf,
             _windowDock,
@@ -867,12 +871,25 @@ public sealed class CharonPlugin : IDalamudPlugin
         _pluginInterface.UiBuilder.OpenMainUi += OpenMainWindow;
         _pluginInterface.UiBuilder.OpenConfigUi += OpenMainWindow;
         _framework.Update += OnFrameworkUpdate;
+        _framework.Update += _frameLimiter.OnFrameworkUpdate; // after ours: it waits out the rest of the frame
 
         _log.Info("Charon v{0} loaded", PluginVersion);
     }
 
+    /// <summary>The frame rate readout in the server info bar was clicked.</summary>
+    private void ToggleForegroundLimit()
+    {
+        var contentId = _jobLevels.LocalContentId;
+        if (contentId == 0)
+            return;
+        var setting = _config.FrameLimitFor(contentId);
+        setting.ForegroundEnabled = !setting.ForegroundEnabled;
+        SaveConfig();
+    }
+
     public void Dispose()
     {
+        _framework.Update -= _frameLimiter.OnFrameworkUpdate;
         _framework.Update -= OnFrameworkUpdate;
         _pluginInterface.UiBuilder.Draw -= _windowSystem.Draw;
         _pluginInterface.UiBuilder.OpenMainUi -= OpenMainWindow;
@@ -893,6 +910,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _autoLogin.Dispose();
         _windowDock.Dispose(); // puts the window back where it was
         _fpsDtr.Dispose(); // takes the entry off the server info bar
+        _frameLimiter.Dispose();
         _characterPanel.Dispose();
         _playerRange.Dispose(); // shows every player it hid
         _perf.Dispose(); // closes a capture; before the profile, which then puts the game's settings back

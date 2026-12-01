@@ -469,6 +469,13 @@ public sealed class CharonConfig : IPluginConfiguration
     /// <summary>While auto login is on, stop a lobby error from closing the client.</summary>
     public bool AutoLoginKeepClientOpen { get; set; } = true;
 
+    /// <summary>Start the client again after error 5006 closed it, per character (keyed by content
+    /// id). No entry is OFF: it logs an account in with nobody there.</summary>
+    public Dictionary<ulong, bool> AutoRelaunchByCharacter { get; set; } = new();
+
+    public bool AutoRelaunchFor(ulong contentId) =>
+        contentId != 0 && AutoRelaunchByCharacter.TryGetValue(contentId, out var on) && on;
+
     /// <summary>The login window on the title screen: a button per character seen on this PC.
     /// Independent of <see cref="AutoLoginEnabled"/> — a click is the player asking.</summary>
     public bool AutoLoginWindowEnabled { get; set; } = true;
@@ -493,6 +500,43 @@ public sealed class CharonConfig : IPluginConfiguration
         public bool Enabled { get; set; }
         public float Range { get; set; } = Charon.Features.Tweaks.PlayerDrawRange.DefaultRange;
         public bool HideNameplates { get; set; } = true;
+    }
+
+    /// <summary>One character's frame limits. A new entry is off, both halves.</summary>
+    public sealed class FrameLimitSetting
+    {
+        public bool ForegroundEnabled { get; set; }
+        public int Lower { get; set; } = 30;
+        public int Base { get; set; } = 60;
+        public int Upper { get; set; } = 120;
+
+        /// <summary>The limit per activity; one that is missing uses the upper limit.</summary>
+        public Dictionary<Features.Tweaks.FrameCondition, Features.Tweaks.FrameLimitTarget> Targets { get; set; } = new();
+
+        public bool BackgroundEnabled { get; set; }
+        public int BackgroundFps { get; set; } = 20;
+        public bool BackgroundFullInCombat { get; set; } = true;
+
+        public Features.Tweaks.FrameLimitChoice ToChoice() =>
+            new(ForegroundEnabled, Lower, Base, Upper, Targets, BackgroundEnabled, BackgroundFps, BackgroundFullInCombat);
+    }
+
+    /// <summary>Frame limits, per character (keyed by content id) like the render profile. No entry is OFF.</summary>
+    public Dictionary<ulong, FrameLimitSetting> FrameLimitByCharacter { get; set; } = new();
+
+    /// <summary>This character's frame limits, created on first use. Content id 0 gets a throwaway entry.</summary>
+    public FrameLimitSetting FrameLimitFor(ulong contentId)
+    {
+        if (contentId == 0)
+            return new FrameLimitSetting();
+
+        if (!FrameLimitByCharacter.TryGetValue(contentId, out var setting))
+        {
+            setting = new FrameLimitSetting();
+            FrameLimitByCharacter[contentId] = setting;
+        }
+
+        return setting;
     }
 
     /// <summary>Auto use of spare steel / strength pomanders, per character (keyed by content id). No entry is OFF.</summary>

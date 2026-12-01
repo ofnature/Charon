@@ -103,6 +103,13 @@ public sealed unsafe class AutoLoginService : IDisposable
     private DateTime? _closeClientUtc;
     private DateTime _nextRememberUtc;
 
+    // The relaunch this client came from (kept for its try count until the run of failures is over),
+    // whether its login has yet to be started, and when the next one is due once this client closes.
+    private readonly ClientRelauncher _relauncher;
+    private RelaunchTicket? _relaunchedBy;
+    private bool _resumeWaiting;
+    private DateTime? _relaunchDueUtc;
+
     public AutoLoginService(IClientState clientState, IGameGui gameGui, IObjectTable objectTable,
         IGameInteropProvider interop, IDalamudPluginInterface pluginInterface, IDataManager dataManager,
         CharonConfig config, Func<ulong> contentId, IPluginLog log)
@@ -116,6 +123,9 @@ public sealed unsafe class AutoLoginService : IDisposable
         _contentId = contentId;
         _log = log;
         Characters = new KnownCharacterStore(pluginInterface.ConfigDirectory.FullName, log);
+        _relauncher = new ClientRelauncher(pluginInterface.ConfigDirectory.FullName, log);
+        _relaunchedBy = _relauncher.TakeStarted(DateTime.UtcNow);
+        _resumeWaiting = _relaunchedBy != null;
 
         try
         {
@@ -166,6 +176,7 @@ public sealed unsafe class AutoLoginService : IDisposable
         _lastName = character.Name;
         _lastResult = string.Empty;
         LastFailure = string.Empty;
+        EndRelaunch();
         _manual = true;
         _policy.Arm(DateTime.UtcNow);
         _log.Info("Auto login: started from the login window");
@@ -197,6 +208,36 @@ public sealed unsafe class AutoLoginService : IDisposable
         }
     }
 
+    /// <summary>The character the relaunch switch applies to: the one logged in, else the last one
+    /// this client saw.</summary>
+    public ulong RelaunchContentId => _lastContentId;
+
+    public string RelaunchStatus
+    {
+        get
+        {
+            if (_relaunchDueUtc is { } due)
+                return $"the client is closing; the launcher starts again at {due.ToLocalTime():HH:mm:ss}";
+            if (_resumeWaiting && _relaunchedBy is { } ticket)
+                return $"relaunched for {ticket.Name} (try {ticket.Attempt} of {RelaunchPolicy.MaxAttempts}) — waiting for the title menu";
+            if (_lastContentId == 0)
+                return "no character seen yet this session";
+            if (!_config.AutoRelaunchFor(_lastContentId))
+                return $"off for {_lastName}";
+            if (!_config.AutoLoginEnabled)
+                return "waiting — 'Log back in after a disconnect' is off";
+            if (_viwiConflict)
+                return "standing down — VIWI's AutoLogin is switched on in this client";
+            if (_relauncher.Problem.Length > 0)
+                return $"on for {_lastName}, but it would not work: {_relauncher.Problem}";
+
+            var tries = _relaunchedBy is { } by && by.ContentId == _lastContentId
+                ? $" · try {by.Attempt} of {RelaunchPolicy.MaxAttempts} under way"
+                : string.Empty;
+            return $"ready for {_lastName} — starts the client again if error 5006 closes it during a login{tries}";
+        }
+    }
+
     /// <summary>Stops a run under way. The next disconnect starts a new one.</summary>
     public void Stop()
     {
@@ -204,6 +245,7 @@ public sealed unsafe class AutoLoginService : IDisposable
             return;
         _policy.Disarm();
         _manual = false;
+        EndRelaunch();
         _lastResult = "stopped by hand";
         _log.Info("Auto login: stopped by hand");
     }
@@ -212,6 +254,7 @@ public sealed unsafe class AutoLoginService : IDisposable
     {
         _clientState.Logout -= OnLogout;
         _lobbyErrorHook?.Dispose();
+        _relauncher.Dispose();
     }
 
     public void Update(DateTime nowUtc)
@@ -225,6 +268,7 @@ public sealed unsafe class AutoLoginService : IDisposable
             _lastContentId = id;
             _lastName = _objectTable.LocalPlayer?.Name.TextValue ?? _lastName;
             Remember(id, nowUtc);
+            EndRelaunch();
         }
         else if (!_clientState.IsLoggedIn)
         {
@@ -243,7 +287,9 @@ public sealed unsafe class AutoLoginService : IDisposable
         if (_lobbyConnectionSeen)
         {
             _lobbyConnectionSeen = false;
-            _lastResult = LastFailure = LobbyConnectionReason;
+            _lastResult = LastFailure = _relaunchDueUtc is { } due
+                ? $"{LobbyConnectionReason}; the launcher starts again at {due.ToLocalTime():HH:mm:ss}"
+                : LobbyConnectionReason;
             _closeClientUtc ??= nowUtc + LobbyCloseGrace;
             _policy.Disarm();
         }
@@ -263,7 +309,13 @@ public sealed unsafe class AutoLoginService : IDisposable
             _lastResult = LastFailure = AuthErrorReason;
             _log.Warning($"Auto login: {AuthErrorReason}");
             _policy.Disarm();
+            EndRelaunch();
         }
+
+        if (_config.AutoRelaunchFor(_lastContentId))
+            _relauncher.Update(nowUtc);
+        if (_resumeWaiting && _titleReady && !_policy.Armed)
+            ResumeRelaunch(nowUtc);
 
         if (!_policy.Armed)
             _manual = false;
@@ -320,6 +372,7 @@ public sealed unsafe class AutoLoginService : IDisposable
                 _log.Info($"Auto login: {_lastResult}");
                 break;
             case LoginAction.GaveUp:
+                EndRelaunch();
                 _lastResult = step.Reason;
                 LastFailure = step.Reason;
                 _log.Warning($"Auto login: {step.Reason}");
@@ -362,6 +415,66 @@ public sealed unsafe class AutoLoginService : IDisposable
             return shown;
         var level = state->ClassJobLevels[expArrayIndex];
         return level > 0 ? level : shown;
+    }
+
+    /// <summary>
+    /// Called from the lobby error hook on error 5006. Only while a login is under way: a person at
+    /// the title screen with nothing running did not ask for the client to come back by itself.
+    /// </summary>
+    private bool StartRelaunch()
+    {
+        if (_relaunchDueUtc != null)
+            return true; // the error came again before the game closed
+        if (!_policy.Armed || !_config.AutoRelaunchFor(_lastContentId))
+            return false;
+
+        var attempt = RelaunchPolicy.NextAttempt(_relaunchedBy, _lastContentId);
+        if (RelaunchPolicy.Delay(attempt, Random.Shared.NextDouble()) is not { } delay)
+        {
+            _log.Warning($"Relaunch: {RelaunchPolicy.MaxAttempts} tries in a row ended in error 5006; the client stays closed");
+            EndRelaunch();
+            return false;
+        }
+
+        var ticket = new RelaunchTicket(_lastContentId, _lastName, attempt, DateTime.UtcNow + delay);
+        if (!_relauncher.Start(ticket))
+            return false;
+
+        _relaunchDueUtc = ticket.DueUtc;
+        return true;
+    }
+
+    /// <summary>This client was started by the relaunch: log the same character in, once.</summary>
+    private void ResumeRelaunch(DateTime nowUtc)
+    {
+        _resumeWaiting = false;
+        if (_relaunchedBy is not { } ticket)
+            return;
+
+        if (!_config.AutoLoginEnabled || _viwiConflict || !_config.AutoRelaunchFor(ticket.ContentId)
+            || !RelaunchPolicy.CanResume(ticket, nowUtc))
+        {
+            _log.Info("Relaunch: not logging in — it was switched off, or the client took too long to come up");
+            EndRelaunch();
+            return;
+        }
+
+        _lastContentId = ticket.ContentId;
+        _lastName = ticket.Name;
+        _lastResult = string.Empty;
+        LastFailure = string.Empty;
+        _policy.Arm(nowUtc);
+        _log.Info($"Relaunch: client is back (try {ticket.Attempt} of {RelaunchPolicy.MaxAttempts}); logging the character in");
+    }
+
+    /// <summary>The run of failures is over; the next error 5006 starts again from try 1.</summary>
+    private void EndRelaunch()
+    {
+        if (_relaunchedBy == null)
+            return;
+        _relaunchedBy = null;
+        _resumeWaiting = false;
+        _relauncher.Clear();
     }
 
     private bool Act(string what, bool done)
@@ -655,8 +768,11 @@ public sealed unsafe class AutoLoginService : IDisposable
                 if ((code & 0xFFFF) == AuthErrorCode)
                     _authErrorSeen = true;
 
-                var keepOpen = code > 0 && _config.AutoLoginEnabled && _config.AutoLoginKeepClientOpen && !_viwiConflict;
-                if (keepOpen && (code & 0xFFFF) == LobbyConnectionErrorCode)
+                var active = code > 0 && _config.AutoLoginEnabled && !_viwiConflict;
+                var keepOpen = active && _config.AutoLoginKeepClientOpen;
+                var lobbyDown = active && (code & 0xFFFF) == LobbyConnectionErrorCode;
+                var relaunching = lobbyDown && StartRelaunch();
+                if (lobbyDown && (keepOpen || relaunching))
                 {
                     _lobbyConnectionSeen = true;
                     _log.Warning("Auto login: lobby error 13001 (shown as 5006) — left to the game, which closes the client; "

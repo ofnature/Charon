@@ -122,7 +122,10 @@ public sealed unsafe class BotRenderProfile : IDisposable
 
         var setting = _config.RenderProfileFor(contentId);
         var sweeping = Override?.Invoke();
-        var choice = sweeping ?? new BotRenderChoice(setting.Enabled, setting.CapFrameRate, setting.NormalInCombat,
+        // The game's cap adds a fixed pause to every frame, so on top of Charon's own background
+        // limit the client would run slower than the slider says: only one of them at a time.
+        var gameCap = setting.CapFrameRate && !_config.FrameLimitFor(contentId).BackgroundEnabled;
+        var choice = sweeping ?? new BotRenderChoice(setting.Enabled, gameCap, setting.NormalInCombat,
             setting.FewerCharacters, setting.LowResolution, setting.ResolutionPercent);
         if (_condition[ConditionFlag.InCombat])
             _lastCombatUtc = nowUtc;
