@@ -140,6 +140,7 @@ public sealed class MainWindow : Window
     private readonly BotRenderProfile _botRender;
     private readonly PerfRecorder _perf;
     private readonly WindowDockService _windowDock;
+    private readonly MoreClients _moreClients;
     private readonly AutoLoginService _autoLogin;
     private readonly CharacterPanelService _characterPanel;
     private readonly PlayerDrawLimiter _playerRange;
@@ -260,6 +261,7 @@ public sealed class MainWindow : Window
         BotRenderProfile botRender,
         PerfRecorder perf,
         WindowDockService windowDock,
+        MoreClients moreClients,
         AutoLoginService autoLogin,
         CharacterPanelService characterPanel,
         PlayerDrawLimiter playerRange,
@@ -323,6 +325,7 @@ public sealed class MainWindow : Window
         _botRender = botRender;
         _perf = perf;
         _windowDock = windowDock;
+        _moreClients = moreClients;
         _autoLogin = autoLogin;
         _characterPanel = characterPanel;
         _playerRange = playerRange;
@@ -3533,6 +3536,22 @@ public sealed class MainWindow : Window
 
     private void DrawTweaksBackground()
     {
+        var more = _config.MoreClientsEnabled;
+        if (ImGui.Checkbox("Allow more than two clients on this PC##moreclients", ref more))
+        {
+            _config.MoreClientsEnabled = more;
+            _save();
+        }
+        CharonTheme.HelpMarker("The game allows two clients: each one takes one of two Windows locks as it\n"
+                               + "starts, and a third finds none free. This gives up this client's lock once\n"
+                               + "Charon has loaded, so the next client can start. Nothing else changes.\n\n"
+                               + "Turn it on in every launcher folder you use. Let each client reach the\n"
+                               + "title screen, where its plugins have loaded, before you start the next.\n\n"
+                               + "Switching it off counts from the next start: a released lock cannot be\n"
+                               + "taken back. Having another plugin do the same is fine.");
+        DrawStatusLine(_moreClients.Status, CharonTheme.TextDim);
+
+        ImGui.Spacing();
         DrawAfkGuardBlock();
 
         ImGui.Spacing();
@@ -4617,6 +4636,7 @@ public sealed class MainWindow : Window
         DrawStatusLine($"Player range: {_playerRange.Status}");
         DrawStatusLine($"Perf capture: {_perf.Status}");
         DrawStatusLine($"Window dock: {_windowDock.Status}");
+        DrawStatusLine($"More clients: {_moreClients.Status}");
         DrawStatusLine($"Auto login: {ScrambleIn(_autoLogin.Status)}");
         DrawStatusLine($"Relaunch: {ScrambleIn(_autoLogin.RelaunchStatus)}");
         DrawStatusLine($"Loot: {_lootStatus()}");

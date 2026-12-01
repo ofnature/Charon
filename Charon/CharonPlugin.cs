@@ -30,7 +30,7 @@ namespace Charon;
 
 public sealed class CharonPlugin : IDalamudPlugin
 {
-    public const string PluginVersion = "0.1.73";
+    public const string PluginVersion = "0.1.74";
     private const string CommandName = "/charon";
 
     /// <summary>
@@ -274,6 +274,7 @@ public sealed class CharonPlugin : IDalamudPlugin
     private readonly BotRenderProfile _botRender;
     private readonly PerfRecorder _perf;
     private readonly WindowDockService _windowDock;
+    private readonly MoreClients _moreClients;
     private readonly AutoLoginService _autoLogin;
 
     /// <summary>The board's last pushed visibility: a user close is a change to RECORD, not to undo.</summary>
@@ -586,6 +587,7 @@ public sealed class CharonPlugin : IDalamudPlugin
             () => _botRender.Applied, System.IO.Path.Combine(pluginInterface.ConfigDirectory.FullName, "perf"), log);
         _botRender.Override = () => _perf.OverrideChoice;
         _windowDock = new WindowDockService(_config, () => _jobLevels.LocalContentId, _frameWatch, log);
+        _moreClients = new MoreClients(() => _config.MoreClientsEnabled, log);
         _autoLogin = new AutoLoginService(clientState, gameGui, objectTable, gameInterop, pluginInterface, dataManager, _config,
             () => _jobLevels.LocalContentId, log);
         _afkGuard = new AfkGuard(
@@ -696,6 +698,7 @@ public sealed class CharonPlugin : IDalamudPlugin
             _botRender,
             _perf,
             _windowDock,
+            _moreClients,
             _autoLogin,
             _characterPanel,
             _playerRange,
@@ -1546,6 +1549,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _botRender.Update(now); // after the frame watch: it reads the focus state from there
         _perf.Update(framework, now);
         _windowDock.Update(now);
+        _moreClients.Update();
         _autoLogin.Update(now);
         _retainerContents.Update(now);
         _retainerSelector.Update(now);

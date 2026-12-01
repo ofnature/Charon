@@ -462,6 +462,10 @@ public sealed class CharonConfig : IPluginConfiguration
     /// PC, since every client on it shares the one screen.</summary>
     public int WindowDockSlots { get; set; } = 3;
 
+    /// <summary>Give up this client's game lock so more than two clients can run. NOT per character:
+    /// it has to happen before anyone logs in, when there is no character to ask about.</summary>
+    public bool MoreClientsEnabled { get; set; }
+
     /// <summary>Log the character back in after a disconnect. Off by default: it presses buttons on
     /// the title and character screens unprompted.</summary>
     public bool AutoLoginEnabled { get; set; }
