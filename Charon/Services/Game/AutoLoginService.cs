@@ -49,19 +49,9 @@ public sealed unsafe class AutoLoginService : IDisposable
         "the game could not verify the login (lobby error 13100) — the session from the launcher has expired, "
         + "so this client has to be closed and started again from the launcher";
 
-    /// <summary>
-    /// "The lobby server connection has encountered an error." — Error sheet row 13001, shown on the box
-    /// as 5006. Once a client has it, only a fresh client gets past it (seen 2026-11-25: Korha's client
-    /// failed the lobby every four seconds for two hours while Saar, on the same PC, logged in that
-    /// minute; the user confirms exiting is the only fix). So this one code is NOT rewritten: the game
-    /// closes itself as it would without the hook, and Charon closes it if it has not a few seconds later.
-    /// </summary>
-    private const uint LobbyConnectionErrorCode = 13001;
-
-    private const string LobbyConnectionReason =
-        "the lobby server connection failed (error 5006) — only a fresh client gets past that, so the client was closed";
-
-    /// <summary>How long the game is given to close itself after error 5006 before Charon closes it.</summary>
+    /// <summary>How long the game is given to close itself after a <see cref="LobbyClose"/> error before
+    /// Charon closes it. Those codes are not rewritten: the game handles them as it would without
+    /// the hook.</summary>
     private static readonly TimeSpan LobbyCloseGrace = TimeSpan.FromSeconds(5);
 
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(250);
@@ -99,7 +89,7 @@ public sealed unsafe class AutoLoginService : IDisposable
     private bool _titleReady;
     private KnownCharacter? _remembered;
     private bool _authErrorSeen;
-    private bool _lobbyConnectionSeen;
+    private LobbyClose? _lobbyClose;
     private DateTime? _closeClientUtc;
     private DateTime _nextRememberUtc;
 
@@ -284,19 +274,19 @@ public sealed unsafe class AutoLoginService : IDisposable
             _viwiConflict = ViwiAutoLoginOn();
         }
 
-        if (_lobbyConnectionSeen)
+        if (_lobbyClose is { } close)
         {
-            _lobbyConnectionSeen = false;
+            _lobbyClose = null;
             _lastResult = LastFailure = _relaunchDueUtc is { } due
-                ? $"{LobbyConnectionReason}; the launcher starts again at {due.ToLocalTime():HH:mm:ss}"
-                : LobbyConnectionReason;
+                ? $"{close.Reason}; the launcher starts again at {due.ToLocalTime():HH:mm:ss}"
+                : close.Reason;
             _closeClientUtc ??= nowUtc + LobbyCloseGrace;
             _policy.Disarm();
         }
 
         if (_closeClientUtc is { } closeAt && nowUtc >= closeAt && !_clientState.IsLoggedIn)
         {
-            _log.Warning("Auto login: error 5006 and the game is still open — closing the client");
+            _log.Warning($"Auto login: the game is still open {LobbyCloseGrace.TotalSeconds:0}s after that error — closing the client");
             Process.GetCurrentProcess().Kill();
             return;
         }
@@ -421,27 +411,24 @@ public sealed unsafe class AutoLoginService : IDisposable
     /// Called from the lobby error hook on error 5006. Only while a login is under way: a person at
     /// the title screen with nothing running did not ask for the client to come back by itself.
     /// </summary>
-    private bool StartRelaunch()
+    private void StartRelaunch()
     {
         if (_relaunchDueUtc != null)
-            return true; // the error came again before the game closed
+            return; // the error came again before the game closed
         if (!_policy.Armed || !_config.AutoRelaunchFor(_lastContentId))
-            return false;
+            return;
 
         var attempt = RelaunchPolicy.NextAttempt(_relaunchedBy, _lastContentId);
         if (RelaunchPolicy.Delay(attempt, Random.Shared.NextDouble()) is not { } delay)
         {
             _log.Warning($"Relaunch: {RelaunchPolicy.MaxAttempts} tries in a row ended in error 5006; the client stays closed");
             EndRelaunch();
-            return false;
+            return;
         }
 
         var ticket = new RelaunchTicket(_lastContentId, _lastName, attempt, DateTime.UtcNow + delay);
-        if (!_relauncher.Start(ticket))
-            return false;
-
-        _relaunchDueUtc = ticket.DueUtc;
-        return true;
+        if (_relauncher.Start(ticket))
+            _relaunchDueUtc = ticket.DueUtc;
     }
 
     /// <summary>This client was started by the relaunch: log the same character in, once.</summary>
@@ -770,13 +757,17 @@ public sealed unsafe class AutoLoginService : IDisposable
 
                 var active = code > 0 && _config.AutoLoginEnabled && !_viwiConflict;
                 var keepOpen = active && _config.AutoLoginKeepClientOpen;
-                var lobbyDown = active && (code & 0xFFFF) == LobbyConnectionErrorCode;
-                var relaunching = lobbyDown && StartRelaunch();
-                if (lobbyDown && (keepOpen || relaunching))
+                if (active && LobbyClose.For(code) is { } close)
                 {
-                    _lobbyConnectionSeen = true;
-                    _log.Warning("Auto login: lobby error 13001 (shown as 5006) — left to the game, which closes the client; "
-                                 + "only a fresh client gets past it");
+                    // Both before this returns: the game can be gone milliseconds later, and a ticket
+                    // left behind would log the next client in by itself.
+                    if (close.Relaunch)
+                        StartRelaunch();
+                    else
+                        EndRelaunch();
+
+                    _lobbyClose = close;
+                    _log.Warning($"Auto login: lobby error {code & 0xFFFF}, not retried — {close.Reason}");
                 }
                 else if (keepOpen)
                 {

@@ -141,6 +141,7 @@ public sealed class MainWindow : Window
     private readonly PerfRecorder _perf;
     private readonly WindowDockService _windowDock;
     private readonly MoreClients _moreClients;
+    private readonly WindowTitleService _windowTitle;
     private readonly AutoLoginService _autoLogin;
     private readonly CharacterPanelService _characterPanel;
     private readonly PlayerDrawLimiter _playerRange;
@@ -262,6 +263,7 @@ public sealed class MainWindow : Window
         PerfRecorder perf,
         WindowDockService windowDock,
         MoreClients moreClients,
+        WindowTitleService windowTitle,
         AutoLoginService autoLogin,
         CharacterPanelService characterPanel,
         PlayerDrawLimiter playerRange,
@@ -326,6 +328,7 @@ public sealed class MainWindow : Window
         _perf = perf;
         _windowDock = windowDock;
         _moreClients = moreClients;
+        _windowTitle = windowTitle;
         _autoLogin = autoLogin;
         _characterPanel = characterPanel;
         _playerRange = playerRange;
@@ -1111,8 +1114,10 @@ public sealed class MainWindow : Window
             CharonTheme.HelpMarker("The game normally closes itself on a lobby error (2002 and friends),\n"
                                    + "which ends any attempt to get back in while servers are struggling.\n"
                                    + "This makes it show the error and return to the title screen instead.\n"
-                                   + "Except error 5006 (the lobby server connection failed): only a fresh\n"
-                                   + "client gets past that one, so the client is closed.");
+                                   + "Two errors close the client either way: 5006 (the lobby server\n"
+                                   + "connection failed), because only a fresh client gets past it, and\n"
+                                   + "1015 (all Worlds under maintenance), because that takes hours. It is\n"
+                                   + "never started again after 1015.");
 
             var relaunchId = _autoLogin.RelaunchContentId;
             var relaunch = _config.AutoRelaunchFor(relaunchId);
@@ -3552,6 +3557,9 @@ public sealed class MainWindow : Window
         DrawStatusLine(_moreClients.Status, CharonTheme.TextDim);
 
         ImGui.Spacing();
+        DrawWindowTitleBlock();
+
+        ImGui.Spacing();
         DrawAfkGuardBlock();
 
         ImGui.Spacing();
@@ -3559,6 +3567,43 @@ public sealed class MainWindow : Window
 
         ImGui.Spacing();
         DrawBotRenderBlock();
+    }
+
+    private void DrawWindowTitleBlock()
+    {
+        var on = _config.WindowTitleEnabled;
+        if (ImGui.Checkbox("Name the game window##windowtitle", ref on))
+        {
+            _config.WindowTitleEnabled = on;
+            _save();
+        }
+        CharonTheme.HelpMarker("Adds the client's process id and the logged-in character to the game\n"
+                               + "window's title, so the taskbar and alt-tab tell your clients apart:\n"
+                               + "  25508 - FINAL FANTASY XIV - Korha Ishere\n\n"
+                               + "It stands down while XASlave's Window Renamer is on in this client, so\n"
+                               + "the two never fight; turn that one off and Charon takes over. The\n"
+                               + "game's own title comes back when this is off or Charon unloads.\n\n"
+                               + "Set it in every launcher folder you use.");
+        if (on)
+        {
+            ImGui.Indent();
+            var pid = _config.WindowTitleShowProcessId;
+            if (ImGui.Checkbox("Process id##windowtitle", ref pid))
+            {
+                _config.WindowTitleShowProcessId = pid;
+                _save();
+            }
+
+            ImGui.SameLine();
+            var character = _config.WindowTitleShowCharacter;
+            if (ImGui.Checkbox("Character##windowtitle", ref character))
+            {
+                _config.WindowTitleShowCharacter = character;
+                _save();
+            }
+            ImGui.Unindent();
+        }
+        DrawStatusLine(ScrambleIn(_windowTitle.Status), CharonTheme.TextDim);
     }
 
     /// <summary>Deep-dungeon specific tools: the floor map and the ESP overlay.</summary>
@@ -4637,6 +4682,7 @@ public sealed class MainWindow : Window
         DrawStatusLine($"Perf capture: {_perf.Status}");
         DrawStatusLine($"Window dock: {_windowDock.Status}");
         DrawStatusLine($"More clients: {_moreClients.Status}");
+        DrawStatusLine($"Window title: {ScrambleIn(_windowTitle.Status)}");
         DrawStatusLine($"Auto login: {ScrambleIn(_autoLogin.Status)}");
         DrawStatusLine($"Relaunch: {ScrambleIn(_autoLogin.RelaunchStatus)}");
         DrawStatusLine($"Loot: {_lootStatus()}");

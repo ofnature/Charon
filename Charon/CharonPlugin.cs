@@ -30,7 +30,7 @@ namespace Charon;
 
 public sealed class CharonPlugin : IDalamudPlugin
 {
-    public const string PluginVersion = "0.1.74";
+    public const string PluginVersion = "0.1.75";
     private const string CommandName = "/charon";
 
     /// <summary>
@@ -275,6 +275,7 @@ public sealed class CharonPlugin : IDalamudPlugin
     private readonly PerfRecorder _perf;
     private readonly WindowDockService _windowDock;
     private readonly MoreClients _moreClients;
+    private readonly WindowTitleService _windowTitle;
     private readonly AutoLoginService _autoLogin;
 
     /// <summary>The board's last pushed visibility: a user close is a change to RECORD, not to undo.</summary>
@@ -588,6 +589,8 @@ public sealed class CharonPlugin : IDalamudPlugin
         _botRender.Override = () => _perf.OverrideChoice;
         _windowDock = new WindowDockService(_config, () => _jobLevels.LocalContentId, _frameWatch, log);
         _moreClients = new MoreClients(() => _config.MoreClientsEnabled, log);
+        _windowTitle = new WindowTitleService(_config, pluginInterface,
+            () => _objectTable.LocalPlayer?.Name.TextValue, log);
         _autoLogin = new AutoLoginService(clientState, gameGui, objectTable, gameInterop, pluginInterface, dataManager, _config,
             () => _jobLevels.LocalContentId, log);
         _afkGuard = new AfkGuard(
@@ -699,6 +702,7 @@ public sealed class CharonPlugin : IDalamudPlugin
             _perf,
             _windowDock,
             _moreClients,
+            _windowTitle,
             _autoLogin,
             _characterPanel,
             _playerRange,
@@ -912,6 +916,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _commend.Dispose();
         _autoLogin.Dispose();
         _windowDock.Dispose(); // puts the window back where it was
+        _windowTitle.Dispose(); // puts the game's own title back
         _fpsDtr.Dispose(); // takes the entry off the server info bar
         _frameLimiter.Dispose();
         _characterPanel.Dispose();
@@ -1550,6 +1555,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _perf.Update(framework, now);
         _windowDock.Update(now);
         _moreClients.Update();
+        _windowTitle.Update(now);
         _autoLogin.Update(now);
         _retainerContents.Update(now);
         _retainerSelector.Update(now);

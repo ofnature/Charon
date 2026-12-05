@@ -466,6 +466,14 @@ public sealed class CharonConfig : IPluginConfiguration
     /// it has to happen before anyone logs in, when there is no character to ask about.</summary>
     public bool MoreClientsEnabled { get; set; }
 
+    /// <summary>Add the process id and/or the character to the game window's title. On by default:
+    /// it stands down by itself while XASlave's Window Renamer is on in the same client.</summary>
+    public bool WindowTitleEnabled { get; set; } = true;
+
+    public bool WindowTitleShowProcessId { get; set; } = true;
+
+    public bool WindowTitleShowCharacter { get; set; } = true;
+
     /// <summary>Log the character back in after a disconnect. Off by default: it presses buttons on
     /// the title and character screens unprompted.</summary>
     public bool AutoLoginEnabled { get; set; }
