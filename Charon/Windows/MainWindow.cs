@@ -145,6 +145,8 @@ public sealed class MainWindow : Window
     private readonly WindowTitleService _windowTitle;
     private readonly PingDtr _pingDtr;
     private readonly FieldInstanceService _fieldInstance;
+    private readonly UnattendedHelper _unattended;
+    private readonly TeleportLockFixer _teleportLock;
     private readonly Func<string> _bagSearchStatus;
     private readonly DalamudLogCleaner _logCleaner;
     private readonly TitleMovieGuard _titleMovie;
@@ -283,6 +285,8 @@ public sealed class MainWindow : Window
         StrangerTradeRefuser tradeRefuser,
         FieldInstanceService fieldInstance,
         Func<string> bagSearchStatus,
+        UnattendedHelper unattended,
+        TeleportLockFixer teleportLock,
         AutoLoginService autoLogin,
         CharacterPanelService characterPanel,
         PlayerDrawLimiter playerRange,
@@ -357,6 +361,8 @@ public sealed class MainWindow : Window
         _tradeRefuser = tradeRefuser;
         _fieldInstance = fieldInstance;
         _bagSearchStatus = bagSearchStatus;
+        _unattended = unattended;
+        _teleportLock = teleportLock;
         _autoLogin = autoLogin;
         _characterPanel = characterPanel;
         _playerRange = playerRange;
@@ -3379,6 +3385,86 @@ public sealed class MainWindow : Window
                                + "(after a relaunch, or for auto login) always shows its menu.\n\n"
                                + "Stands down while XASlave's Disable Title Screen Movie is on in this client.");
         DrawStatusLine(_titleMovie.Status, CharonTheme.TextDim);
+
+        ImGui.Spacing();
+        CharonTheme.SectionHeader("Unattended characters");
+        if (cid == 0)
+        {
+            ImGui.TextColored(CharonTheme.TextDim, "Log in: these settings are kept per character.");
+        }
+        else
+        {
+            var u = _config.UnattendedFor(cid);
+            var popups = u.ClosePopups;
+            if (ImGui.Checkbox("Close the game's help popups (this character)##unpopups", ref popups))
+            {
+                u.ClosePopups = popups;
+                _save();
+            }
+            CharonTheme.HelpMarker("Closes the Play Guide, the recommendations list and the Active Help window\n"
+                                   + "as they appear, so they never sit over a character nobody is watching.\n"
+                                   + "It closes them whoever opened them, so leave it off on a character you\n"
+                                   + "play. The game can also be told not to show them at login (Character\n"
+                                   + "Configuration).\n\nKept per character.");
+            if (popups)
+            {
+                ImGui.Indent();
+                var notice = u.CloseHowToNotice;
+                if (ImGui.Checkbox("Also close the new Active Help notice##unnotice", ref notice))
+                {
+                    u.CloseHowToNotice = notice;
+                    _save();
+                }
+                ImGui.Unindent();
+            }
+
+            var esc = u.CloseEscMenu;
+            if (ImGui.Checkbox("Close the System (Esc) menu when left open (this character)##unesc", ref esc))
+            {
+                u.CloseEscMenu = esc;
+                _save();
+            }
+            CharonTheme.HelpMarker("Closes the System menu once it has been open longer than the time below,\n"
+                                   + "so a stray Esc cannot leave a character stuck behind it.\n\nKept per character.");
+            if (esc)
+            {
+                ImGui.Indent();
+                ImGui.SetNextItemWidth(220);
+                var seconds = u.EscMenuSeconds;
+                if (ImGui.SliderInt("After (seconds)##unescsec", ref seconds, EscMenu.MinSeconds, EscMenu.MaxSeconds))
+                {
+                    u.EscMenuSeconds = seconds;
+                    _save();
+                }
+                ImGui.Unindent();
+            }
+
+            ImGui.SetNextItemWidth(220);
+            var ticket = Math.Clamp(u.TicketAnswer, 0, 2);
+            string[] answers = ["Leave it to me", "Pay gil (keep the tickets)", "Use a ticket"];
+            if (ImGui.Combo("Aetheryte ticket prompt (this character)##unticket", ref ticket, answers, answers.Length))
+            {
+                u.TicketAnswer = ticket;
+                _save();
+            }
+            CharonTheme.HelpMarker("Answers the game's 'Use Aetheryte Ticket to teleport free of charge?'\n"
+                                   + "prompt, which otherwise holds a teleport until somebody clicks it.\n"
+                                   + "It only comes up when the game's own ticket setting is set to ask.\n\n"
+                                   + "Kept per character.");
+        }
+        DrawStatusLine(ScrambleIn(_unattended.Status), CharonTheme.TextDim);
+
+        var teleLock = _config.TeleportLockRetryEnabled;
+        if (ImGui.Checkbox("Repeat a teleport refused by a stuck teleport lock##telelock", ref teleLock))
+        {
+            _config.TeleportLockRetryEnabled = teleLock;
+            _save();
+        }
+        CharonTheme.HelpMarker("When the game refuses a teleport with 'Another teleport is already\n"
+                               + "underway' while none is, Charon asks for the same teleport again, up to\n"
+                               + "twice. A teleport that really is under way is never repeated.\n\n"
+                               + "Applies to every character on this client.");
+        DrawStatusLine(_teleportLock.Status, CharonTheme.TextDim);
     }
 
     private void DrawSortRow(string label, string id, bool on, string by, bool descending, Action<bool, string, bool> set)
@@ -4958,6 +5044,8 @@ public sealed class MainWindow : Window
         DrawStatusLine($"Ping: {_pingDtr.Status}");
         DrawStatusLine($"Field instance: {_fieldInstance.Status}");
         DrawStatusLine($"Bag search: {_bagSearchStatus()}");
+        DrawStatusLine($"Unattended: {ScrambleIn(_unattended.Status)}");
+        DrawStatusLine($"Teleport lock: {_teleportLock.Status}");
         DrawStatusLine($"MSQ progress: {_msqProgress.Status}");
         DrawStatusLine($"Cast bar: {_castBar.Status}");
         DrawStatusLine($"Log cleaner: {_logCleaner.Status}");

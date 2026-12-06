@@ -164,6 +164,37 @@ public sealed class CharonConfig : IPluginConfiguration
     public bool RefuseStrangerTradesFor(ulong contentId) =>
         contentId != 0 && RefuseStrangerTradesByCharacter.TryGetValue(contentId, out var on) && on;
 
+    /// <summary>Repeat a teleport the game refused with "another teleport is already underway" while none is.</summary>
+    public bool TeleportLockRetryEnabled { get; set; } = true;
+
+    /// <summary>Per character (content id): help popups, the Esc menu and the ticket prompt. No entry = all off.</summary>
+    public Dictionary<ulong, UnattendedSetting> UnattendedByCharacter { get; set; } = new();
+
+    /// <summary>This character's entry, created on first use. Content id 0 gets a throwaway entry that is never stored.</summary>
+    public UnattendedSetting UnattendedFor(ulong contentId)
+    {
+        if (contentId == 0)
+            return new UnattendedSetting();
+        if (!UnattendedByCharacter.TryGetValue(contentId, out var setting))
+        {
+            setting = new UnattendedSetting();
+            UnattendedByCharacter[contentId] = setting;
+        }
+
+        return setting;
+    }
+
+    public sealed class UnattendedSetting
+    {
+        public bool ClosePopups { get; set; }
+        public bool CloseHowToNotice { get; set; }
+        public bool CloseEscMenu { get; set; }
+        public int EscMenuSeconds { get; set; } = 60;
+
+        /// <summary>A <see cref="Charon.Features.Tweaks.TicketAnswer"/>: 0 leave, 1 pay gil, 2 use a ticket.</summary>
+        public int TicketAnswer { get; set; }
+    }
+
     /// <summary>The Tweaks page's groups that are expanded (by label); the rest are collapsed.</summary>
     public List<string> TweaksOpenGroups { get; set; } = new();
 

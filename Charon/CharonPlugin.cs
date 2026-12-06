@@ -30,7 +30,7 @@ namespace Charon;
 
 public sealed class CharonPlugin : IDalamudPlugin
 {
-    public const string PluginVersion = "0.1.76";
+    public const string PluginVersion = "0.1.77";
     private const string CommandName = "/charon";
 
     /// <summary>
@@ -99,6 +99,8 @@ public sealed class CharonPlugin : IDalamudPlugin
     private readonly AddonSearchOverlay _bagSearchOverlay;
     private readonly BagSearchFilter _bagSearch;
     private readonly FieldInstanceService _fieldInstance;
+    private readonly UnattendedHelper _unattended;
+    private readonly TeleportLockFixer _teleportLock;
     private readonly XaSlaveSettings _xaSlave;
     private readonly PillionRidersWindow _pillionRidersWindow;
     private readonly DeepDungeonMapWindow _ddMapWindow;
@@ -606,6 +608,9 @@ public sealed class CharonPlugin : IDalamudPlugin
         _fieldInstance = new FieldInstanceService(() => _config.FieldInstanceEnabled, clientState, dataManager, chatGui,
             dtrBar, gameInterop, xaSlave, log);
         _bagSearch = new BagSearchFilter(gameGui, dataManager, log);
+        _unattended = new UnattendedHelper(_config, () => _jobLevels.LocalContentId, gameGui, dataManager, log);
+        _teleportLock = new TeleportLockFixer(() => _config.TeleportLockRetryEnabled, chatGui, condition, clientState,
+            objectTable, gameGui, () => _config.TeleportOfferAddonName, gameInterop, log);
         _pingDtr = new PingDtr(dtrBar, () => _config.PingDtrEnabled, xaSlave, log);
         _msqProgress = new MsqProgressService(() => _config.MsqProgressEnabled, dataManager, gameGui, clientState,
             xaSlave, log);
@@ -741,6 +746,8 @@ public sealed class CharonPlugin : IDalamudPlugin
             _tradeRefuser,
             _fieldInstance,
             BagSearchStatus,
+            _unattended,
+            _teleportLock,
             _autoLogin,
             _characterPanel,
             _playerRange,
@@ -962,6 +969,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _windowTitle.Dispose(); // puts the game's own title back
         _pingDtr.Dispose(); // stops the ping thread, takes the entry off the server info bar
         _fieldInstance.Dispose(); // unhooks the zone packet, takes the entry off the server info bar
+        _teleportLock.Dispose(); // unhooks Telepo.Teleport and the log-message event
         _bagSearch.Dispose(); // undims the bag slots
         _msqProgress.Dispose(); // puts the plain quest name back in the scenario guide
         _fpsDtr.Dispose(); // takes the entry off the server info bar
@@ -1614,6 +1622,8 @@ public sealed class CharonPlugin : IDalamudPlugin
         _windowTitle.Update(now);
         _pingDtr.Update();
         _fieldInstance.Update();
+        _unattended.Update(now);
+        _teleportLock.Update(now);
         _msqProgress.Update(now);
         _logCleaner.Update(now);
         _titleMovie.Update();
