@@ -30,7 +30,7 @@ namespace Charon;
 
 public sealed class CharonPlugin : IDalamudPlugin
 {
-    public const string PluginVersion = "0.1.77";
+    public const string PluginVersion = "0.1.78";
     private const string CommandName = "/charon";
 
     /// <summary>
@@ -102,6 +102,9 @@ public sealed class CharonPlugin : IDalamudPlugin
     private readonly UnattendedHelper _unattended;
     private readonly TeleportLockFixer _teleportLock;
     private readonly XaSlaveSettings _xaSlave;
+    private readonly AutoBusyService _autoBusy;
+    private readonly PluginLogQuieter _logQuiet;
+    private readonly UiFadeSuppressor _uiFade;
     private readonly PillionRidersWindow _pillionRidersWindow;
     private readonly DeepDungeonMapWindow _ddMapWindow;
     private readonly AetherpoolShare _aetherpool;
@@ -412,7 +415,8 @@ public sealed class CharonPlugin : IDalamudPlugin
                     out var detail);
                 return (ok, detail);
             },
-            log: message => _log.Debug("[GroupMgmt] {0}", message));
+            log: message => _log.Debug("[GroupMgmt] {0}", message),
+            prepare: PrepareInvites);
         _qtyMover = new InventoryQuantityMover(sigScanner, log);
         _fcChest = new FcChestManager(gameGui, dataManager, _qtyMover, chatGui, log);
         _collection = new CollectionScanner(dataManager, clientState, condition, log);
@@ -616,9 +620,15 @@ public sealed class CharonPlugin : IDalamudPlugin
             xaSlave, log);
         _castBar = new CastBarSlidecast(_config, gameGui, objectTable, xaSlave, log);
         _logCleaner = new DalamudLogCleaner(pluginInterface, () => _config.LogCleanerEnabled, xaSlave, log);
+        _logQuiet = new PluginLogQuieter(pluginInterface, _config, xaSlave, log);
+        _uiFade = new UiFadeSuppressor(addonLifecycle, gameGui, () => _config.NoUiFadeEnabled,
+            () => xaSlave.IsOn("NoUiFadeEnabled"), log);
+        _autoBusy = new AutoBusyService(_config, SaveConfig, () => _jobLevels.LocalContentId,
+            () => _objectTable.LocalPlayer?.Name.TextValue ?? string.Empty, IsTrustedToon, _relay, xaSlave, chatGui,
+            condition, objectTable, log);
         _titleMovie = new TitleMovieGuard(() => _config.TitleMovieOff, clientState, xaSlave);
         _bagTidy = new BagTidyService(_config, () => _jobLevels.LocalContentId, clientState, condition, dataManager,
-            _qtyMover, () => _runs?.BusyNames() ?? [], xaSlave, log);
+            _qtyMover, () => _runs?.BusyNames() ?? [], xaSlave, chatGui, log);
         _tradeRefuser = new StrangerTradeRefuser(_config, () => _jobLevels.LocalContentId, gameGui,
             () => _trade.PartnerName, IsTrustedToon, log);
         _windowTitle = new WindowTitleService(_config, xaSlave,
@@ -753,7 +763,11 @@ public sealed class CharonPlugin : IDalamudPlugin
             _playerRange,
             EurekaStatus,
             EurekaNow,
-            () => _automationIpc.Status);
+            () => _automationIpc.Status,
+            _autoBusy,
+            _logQuiet,
+            _uiFade,
+            OpenDalamudLog);
         _mainWindow.IsOpen = _config.MainWindowVisible && !_config.MainWindowMinimized;
         _windowSystem.AddWindow(_mainWindow);
 
@@ -906,7 +920,8 @@ public sealed class CharonPlugin : IDalamudPlugin
         _commandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
             HelpMessage = "Toggle the Charon window (short alias: /cha). "
-                          + "/charon follow <name> to follow a toon, /charon follow stop to stop.",
+                          + "/charon follow <name> to follow a toon, /charon follow stop to stop. "
+                          + "/charon log opens the Dalamud log.",
         });
         _commandManager.AddHandler(CommandAlias, new CommandInfo(OnCommand)
         {
@@ -970,6 +985,10 @@ public sealed class CharonPlugin : IDalamudPlugin
         _pingDtr.Dispose(); // stops the ping thread, takes the entry off the server info bar
         _fieldInstance.Dispose(); // unhooks the zone packet, takes the entry off the server info bar
         _teleportLock.Dispose(); // unhooks Telepo.Teleport and the log-message event
+        _bagTidy.Dispose();
+        _autoBusy.Dispose(); // leaves Charon's Busy on (remembered per character); unhooks the log-message event
+        _logQuiet.Dispose(); // puts back every plugin log level it raised
+        _uiFade.Dispose(); // puts the fade windows' alpha back
         _bagSearch.Dispose(); // undims the bag slots
         _msqProgress.Dispose(); // puts the plain quest name back in the scenario guide
         _fpsDtr.Dispose(); // takes the entry off the server info bar
@@ -1241,6 +1260,12 @@ public sealed class CharonPlugin : IDalamudPlugin
                     _chat.Print($"  atk {value}");
             }
 
+            return;
+        }
+
+        if (trimmed.Equals("log", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenDalamudLog();
             return;
         }
 
@@ -1540,6 +1565,13 @@ public sealed class CharonPlugin : IDalamudPlugin
             _pluginInterface.OpenPluginInstallerTo(Dalamud.Interface.PluginInstallerOpenKind.AllPlugins);
     }
 
+    /// <summary>Opens Dalamud's log window, the same as typing /xllog.</summary>
+    private void OpenDalamudLog()
+    {
+        if (!_commandManager.ProcessCommand("/xllog"))
+            _chat.PrintError("[Charon] Dalamud did not take /xllog.");
+    }
+
     /// <summary>The Plugins tab's pop-out: the installer's other pages and Dalamud's settings, one
     /// click each. The tab itself opens the installer the way /xlplugins does.</summary>
     private void DrawPluginsTabPanel()
@@ -1552,6 +1584,8 @@ public sealed class CharonPlugin : IDalamudPlugin
             _pluginInterface.OpenPluginInstallerTo(Dalamud.Interface.PluginInstallerOpenKind.UpdateablePlugins);
         if (Dalamud.Bindings.ImGui.ImGui.Button("Dalamud settings"))
             _commandManager.ProcessCommand("/xlsettings");
+        if (Dalamud.Bindings.ImGui.ImGui.Button("Dalamud log"))
+            OpenDalamudLog();
     }
 
     /// <summary>The Deep Dungeon tab's pop-out: the floor window's own body, then the Deep Dungeon page's
@@ -1626,6 +1660,9 @@ public sealed class CharonPlugin : IDalamudPlugin
         _teleportLock.Update(now);
         _msqProgress.Update(now);
         _logCleaner.Update(now);
+        _logQuiet.Update(now);
+        _uiFade.Update();
+        _autoBusy.Update(now);
         _titleMovie.Update();
         _bagTidy.Update(now);
         _autoLogin.Update(now);
@@ -2800,6 +2837,9 @@ public sealed class CharonPlugin : IDalamudPlugin
         return false;
     }
 
+    /// <summary>Before party invites go out: Auto Busy lifts Busy where it would refuse them (see AutoBusyService).</summary>
+    private TimeSpan PrepareInvites(IReadOnlyList<string> names) => _autoBusy.PrepareInvites(names);
+
     /// <summary>Trust gate shared by the trade mirror: LAN roster (+ manual whitelist per config).</summary>
     private bool IsTrustedToon(string characterName)
     {
@@ -3004,6 +3044,8 @@ public sealed class CharonPlugin : IDalamudPlugin
             _variant.OnRelayMessage(json, DateTime.UtcNow);
         else if (channel == RelayClient.AetherpoolChannel)
             _aetherpool.OnRelayMessage(json, DateTime.UtcNow);
+        else if (channel == RelayClient.BusyChannel)
+            _autoBusy.OnRelayMessage(json, DateTime.UtcNow);
     }
 
     /// <summary>Fleet channel dispatch: leader designation, or a fleet-wide command.</summary>

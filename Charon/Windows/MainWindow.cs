@@ -147,6 +147,11 @@ public sealed class MainWindow : Window
     private readonly FieldInstanceService _fieldInstance;
     private readonly UnattendedHelper _unattended;
     private readonly TeleportLockFixer _teleportLock;
+    private readonly AutoBusyService _autoBusy;
+    private readonly PluginLogQuieter _logQuiet;
+    private readonly UiFadeSuppressor _uiFade;
+    private string _logQuietFilter = string.Empty;
+    private readonly Action _openDalamudLog;
     private readonly Func<string> _bagSearchStatus;
     private readonly DalamudLogCleaner _logCleaner;
     private readonly TitleMovieGuard _titleMovie;
@@ -292,7 +297,11 @@ public sealed class MainWindow : Window
         PlayerDrawLimiter playerRange,
         Func<string> eurekaStatus,
         Func<(uint Territory, IReadOnlySet<ushort>? Live)> eurekaNow,
-        Func<string> suiteStatus)
+        Func<string> suiteStatus,
+        AutoBusyService autoBusy,
+        PluginLogQuieter logQuiet,
+        UiFadeSuppressor uiFade,
+        Action openDalamudLog)
         : base("Charon##CharonMain")
     {
         BgAlpha = CharonTheme.PanelAlpha;
@@ -363,6 +372,10 @@ public sealed class MainWindow : Window
         _bagSearchStatus = bagSearchStatus;
         _unattended = unattended;
         _teleportLock = teleportLock;
+        _autoBusy = autoBusy;
+        _logQuiet = logQuiet;
+        _uiFade = uiFade;
+        _openDalamudLog = openDalamudLog;
         _autoLogin = autoLogin;
         _characterPanel = characterPanel;
         _playerRange = playerRange;
@@ -3451,8 +3464,29 @@ public sealed class MainWindow : Window
                                    + "prompt, which otherwise holds a teleport until somebody clicks it.\n"
                                    + "It only comes up when the game's own ticket setting is set to ask.\n\n"
                                    + "Kept per character.");
+
+            var busy = _config.AutoBusyFor(cid);
+            if (ImGui.Checkbox("Keep the online status on Busy (this character)##autobusy", ref busy))
+            {
+                _config.AutoBusyByCharacter[cid] = busy;
+                _save();
+            }
+            CharonTheme.HelpMarker("Sets Busy (the game's /busy) and keeps it on, so the game itself turns away\n"
+                                   + "strangers' trade requests, party invites, friend requests and tells.\n\n"
+                                   + "Busy turns the fleet away too, so Charon lifts it for 2 minutes on every\n"
+                                   + "character with this switch on when:\n"
+                                   + "  - Charon's party invites (Group Management) go to one of them - the\n"
+                                   + "    invites then wait a moment for it;\n"
+                                   + "  - a trade or invite to one of them is refused for Busy - try again and\n"
+                                   + "    it goes through (a chat line says so);\n"
+                                   + "  - this character tries to invite while Charon's Busy is on.\n"
+                                   + "That needs the Daedalus LAN relay between the boxes.\n\n"
+                                   + "Busy you set yourself is never touched, and Busy turned off by hand is\n"
+                                   + "left off for 10 minutes. Charon's Busy stays on when Charon unloads.\n\n"
+                                   + "Kept per character. Stands down while XASlave's Auto Busy Status is on.");
         }
         DrawStatusLine(ScrambleIn(_unattended.Status), CharonTheme.TextDim);
+        DrawStatusLine("Busy: " + ScrambleIn(_autoBusy.Status), CharonTheme.TextDim);
 
         var teleLock = _config.TeleportLockRetryEnabled;
         if (ImGui.Checkbox("Repeat a teleport refused by a stuck teleport lock##telelock", ref teleLock))
@@ -3545,7 +3579,7 @@ public sealed class MainWindow : Window
         CharonTheme.HelpMarker("A tab that is always there, the title screen included. Click it to open\n"
                                + "the plugin installer (the same as typing /xlplugins). Point at it for\n"
                                + "buttons that go straight to your installed plugins, the ones with\n"
-                               + "updates, or Dalamud's settings. Drag it to any edge.\n\n"
+                               + "updates, Dalamud's settings or the Dalamud log. Drag it to any edge.\n\n"
                                + "It works on its own: the context tabs below do not have to be on.");
 
         var fpsDtr = _config.FpsDtrEnabled;
@@ -3636,6 +3670,22 @@ public sealed class MainWindow : Window
                                + "inside the zone it is unknown until the next zone change.\n\n"
                                + "Stands down while XASlave's field operations instance display is on in\n"
                                + "this client.");
+
+        var noFade = _config.NoUiFadeEnabled;
+        if (ImGui.Checkbox("No screen fades##nouifade", ref noFade))
+        {
+            _config.NoUiFadeEnabled = noFade;
+            _save();
+        }
+        CharonTheme.HelpMarker("Keeps the game's full-screen black, white and event fades (teleports,\n"
+                               + "cutscenes, talking to NPCs) from being drawn. The fade still takes its\n"
+                               + "usual time, so nothing waits less - you just see the world instead of a\n"
+                               + "black or white screen.\n\n"
+                               + "Not yet seen working in game: the Debug page says how often each fade\n"
+                               + "window was hidden.\n\n"
+                               + "Stands down while XASlave's No UI Fade is on in this client.");
+        if (noFade)
+            DrawStatusLine(_uiFade.Status, CharonTheme.TextDim);
 
         var dock = _config.EdgeDockEnabled;
         if (ImGui.Checkbox("Edge tabs##dock", ref dock))
@@ -3885,6 +3935,9 @@ public sealed class MainWindow : Window
         DrawLogCleanerBlock();
 
         ImGui.Spacing();
+        DrawLogQuietBlock();
+
+        ImGui.Spacing();
         DrawAfkGuardBlock();
 
         ImGui.Spacing();
@@ -3914,6 +3967,9 @@ public sealed class MainWindow : Window
             if (ImGui.SmallButton("Clear now##logcleaner"))
                 _logCleaner.CleanNow();
         }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Open the log##logcleaneropen"))
+            _openDalamudLog();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             var size = _logCleaner.CurrentSize();
@@ -3922,6 +3978,79 @@ public sealed class MainWindow : Window
                 : $"Archive and clear dalamud.log now (it is {LogCleanup.Size(size)}).");
         }
         DrawStatusLine(_logCleaner.Status, CharonTheme.TextDim);
+    }
+
+    private void DrawLogQuietBlock()
+    {
+        var on = _config.LogQuietEnabled;
+        if (ImGui.Checkbox("Quiet chosen plugins in the Dalamud log##logquiet", ref on))
+        {
+            _config.LogQuietEnabled = on;
+            _save();
+            _logQuiet.Nudge();
+        }
+        CharonTheme.HelpMarker("Raises the Dalamud log level of the plugins ticked below, so their lower\n"
+                               + "lines never reach /xllog or dalamud.log. The plugins themselves run exactly\n"
+                               + "as before; only their logging is filtered. A plugin that logs some other\n"
+                               + "way than Dalamud's own plugin log cannot be quieted.\n\n"
+                               + "Unticking a plugin or switching this off puts its level back. Dalamud does\n"
+                               + "not save these levels, so a reloaded plugin is quieted again by itself.\n"
+                               + "Charon's own lines are not offered: they are how its features are checked.\n\n"
+                               + "Stands down while XASlave's Dalamud Log Disabler is on in this client.");
+        if (!on)
+            return;
+
+        ImGui.Indent();
+        ImGui.SetNextItemWidth(260);
+        var keep = LogQuiet.Clamp(_config.LogQuietKeepLevel);
+        var index = 0;
+        for (var i = 0; i < LogQuiet.Choices.Count; i++)
+        {
+            if (LogQuiet.Choices[i].Level == keep)
+                index = i;
+        }
+        var labels = LogQuiet.Choices.Select(c => c.Label).ToArray();
+        if (ImGui.Combo("Lines kept##logquietkeep", ref index, labels, labels.Length))
+        {
+            _config.LogQuietKeepLevel = LogQuiet.Choices[index].Level;
+            _save();
+            _logQuiet.Nudge();
+        }
+
+        ImGui.SetNextItemWidth(260);
+        ImGui.InputTextWithHint("##logquietfilter", "filter plugins…", ref _logQuietFilter, 64);
+        if (ImGui.BeginChild("##logquietlist", new Vector2(0, 160), true))
+        {
+            var chosen = new HashSet<string>(_config.LogQuietPlugins, StringComparer.OrdinalIgnoreCase);
+            foreach (var (internalName, name, reachable) in _logQuiet.Plugins)
+            {
+                if (_logQuietFilter.Length > 0
+                    && !name.Contains(_logQuietFilter, StringComparison.OrdinalIgnoreCase)
+                    && !internalName.Contains(_logQuietFilter, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var ticked = chosen.Contains(internalName);
+                using (ImRaii.Disabled(!reachable && !ticked))
+                {
+                    if (ImGui.Checkbox($"{name}##logquiet{internalName}", ref ticked))
+                    {
+                        _config.LogQuietPlugins.RemoveAll(n => n.Equals(internalName, StringComparison.OrdinalIgnoreCase));
+                        if (ticked)
+                            _config.LogQuietPlugins.Add(internalName);
+                        _save();
+                        _logQuiet.Nudge();
+                    }
+                }
+                if (!reachable)
+                {
+                    ImGui.SameLine();
+                    ImGui.TextColored(CharonTheme.TextDim, "(no Dalamud plugin log found)");
+                }
+            }
+        }
+        ImGui.EndChild();
+        ImGui.Unindent();
+        DrawStatusLine(_logQuiet.Status, CharonTheme.TextDim);
     }
 
     private void DrawWindowTitleBlock()
@@ -5014,6 +5143,11 @@ public sealed class MainWindow : Window
     private void DrawDebugSection()
     {
         DrawPageHeader("Debug");
+        if (ImGui.Button("Open the Dalamud log##debuglog"))
+            _openDalamudLog();
+        CharonTheme.HelpMarker("Dalamud's log window, the same as typing /xllog (or /charon log).\n"
+                               + "Type Charon in its filter to see only Charon's lines.");
+        ImGui.Spacing();
 
         DrawStatusLine($"Account: {_accountStatus()}");
         DrawStatusLine($"Daedalus IPC: {(_roster.IsAvailable ? "connected" : "unavailable — manual whitelist only")}");
@@ -5049,6 +5183,9 @@ public sealed class MainWindow : Window
         DrawStatusLine($"MSQ progress: {_msqProgress.Status}");
         DrawStatusLine($"Cast bar: {_castBar.Status}");
         DrawStatusLine($"Log cleaner: {_logCleaner.Status}");
+        DrawStatusLine($"Log quiet: {_logQuiet.Status}");
+        DrawStatusLine($"Auto Busy: {ScrambleIn(_autoBusy.Status)} · fleet Busy: {(_autoBusy.FleetBusy.Count == 0 ? "none heard" : ScrambleIn(string.Join(", ", _autoBusy.FleetBusy)))}");
+        DrawStatusLine($"No UI fade: {_uiFade.Status}");
         DrawStatusLine($"Bag tidy: {_bagTidy.Status}");
         DrawStatusLine($"Refuse trades: {ScrambleIn(_tradeRefuser.Status)}");
         DrawStatusLine($"Title movie: {_titleMovie.Status}");

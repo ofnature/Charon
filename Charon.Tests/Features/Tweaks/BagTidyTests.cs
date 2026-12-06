@@ -54,10 +54,22 @@ public class BagTidyTests
     }
 
     [Fact]
-    public void SortCommands_ClearRuleTieBreakExecute() =>
+    public void SortCommands_ClearTieBreakThenTheMainRuleLast_ThenExecute() =>
         Assert.Equal(
-            ["/itemsort clear armoury", "/itemsort condition armoury ilv des", "/itemsort condition armoury id asc", "/itemsort execute armoury"],
+            ["/itemsort clear armoury", "/itemsort condition armoury id asc", "/itemsort condition armoury ilv des", "/itemsort execute armoury"],
             ItemSort.Commands(ItemSort.Armoury, "ilv", true));
+
+    [Fact]
+    public void ATabIsInOrder_OnlyWhenNoKeyGoesTheWrongWay()
+    {
+        Assert.True(ItemSort.InOrder([710, 710, 690, 1], descending: true));
+        Assert.False(ItemSort.InOrder([690, 710], descending: true));
+        Assert.True(ItemSort.InOrder([1, 5, 5, 9], descending: false));
+        Assert.False(ItemSort.InOrder([9, 1], descending: false));
+        Assert.True(ItemSort.InOrder([], descending: true));
+        Assert.True(ItemSort.Checkable("ilv"));
+        Assert.False(ItemSort.Checkable("category"));
+    }
 
     [Fact]
     public void SortById_NeedsNoTieBreak() =>

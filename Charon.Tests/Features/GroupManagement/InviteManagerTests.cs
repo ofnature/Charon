@@ -129,3 +129,59 @@ public sealed class InviteManagerTests
         Assert.True(h.Manager.InviteLog[0].Success);
     }
 }
+
+public sealed class InviteManagerPrepareTests
+{
+    private static readonly DateTime T0 = new(2026, 12, 5, 12, 0, 0, DateTimeKind.Utc);
+
+    private static LanToonInfo Toon(string name) =>
+        new() { CharacterName = name, World = "Ultros", IsOnline = true, ContentId = 1, WorldId = 405 };
+
+    [Fact]
+    public void ALeadFromPrepare_HoldsTheInvites()
+    {
+        var sent = new List<string>();
+        IReadOnlyList<string>? asked = null;
+        var manager = new InviteManager(t => { sent.Add(t.CharacterName); return (true, "ok"); }, new Random(1),
+            prepare: names => { asked = names; return TimeSpan.FromSeconds(2.5); });
+
+        manager.InviteAll([Toon("Styx"), Toon("Lethe")], "Local Toon", 1, _ => false, T0);
+
+        Assert.Equal(new[] { "Styx", "Lethe" }, asked);
+        manager.Update(T0.AddSeconds(2));
+        Assert.Empty(sent);
+        manager.Update(T0.AddSeconds(5));
+        Assert.Equal(new[] { "Styx", "Lethe" }, sent);
+    }
+
+    [Fact]
+    public void ASingleInvite_IsPreparedToo()
+    {
+        var sent = new List<string>();
+        var manager = new InviteManager(t => { sent.Add(t.CharacterName); return (true, "ok"); },
+            prepare: _ => TimeSpan.FromSeconds(2.5));
+
+        manager.InviteSingle(Toon("Styx"), T0);
+        manager.Update(T0.AddSeconds(1));
+        Assert.Empty(sent);
+        manager.Update(T0.AddSeconds(3));
+        Assert.Single(sent);
+    }
+
+    [Fact]
+    public void NothingToInvite_AsksNothing()
+    {
+        var asked = false;
+        var manager = new InviteManager(_ => (true, "ok"), prepare: _ => { asked = true; return TimeSpan.Zero; });
+        Assert.Equal(0, manager.InviteAll([], "Local Toon", 1, _ => false, T0));
+        Assert.False(asked);
+    }
+
+    [Fact]
+    public void ARosterNameListedTwice_IsInvitedOnce()
+    {
+        var sent = new List<string>();
+        var manager = new InviteManager(t => { sent.Add(t.CharacterName); return (true, "ok"); });
+        Assert.Equal(1, manager.InviteAll([Toon("Styx"), Toon("styx")], "Local Toon", 1, _ => false, T0));
+    }
+}

@@ -24,6 +24,7 @@ public sealed class InviteManager
     private const int MaxLogEntries = 12;
 
     private readonly Func<LanToonInfo, (bool Ok, string Detail)> _sendInvite;
+    private readonly Func<IReadOnlyList<string>, TimeSpan>? _prepare;
     private readonly Random _random;
     private readonly Action<string>? _log;
 
@@ -33,9 +34,11 @@ public sealed class InviteManager
     public InviteManager(
         Func<LanToonInfo, (bool Ok, string Detail)> sendInvite,
         Random? random = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        Func<IReadOnlyList<string>, TimeSpan>? prepare = null)
     {
         _sendInvite = sendInvite;
+        _prepare = prepare;
         _random = random ?? new Random();
         _log = log;
     }
@@ -51,7 +54,7 @@ public sealed class InviteManager
         if (toon.CharacterName.Length == 0 || IsQueued(toon.CharacterName))
             return;
 
-        _queue.Add((toon, nowUtc));
+        _queue.Add((toon, nowUtc + Prepare([toon.CharacterName])));
     }
 
     /// <summary>
@@ -68,8 +71,7 @@ public sealed class InviteManager
     {
         // A solo player counts as a party of one for cap purposes.
         var slotsTaken = Math.Max(currentPartySize, 1) + _queue.Count;
-        var due = nowUtc;
-        var queued = 0;
+        var chosen = new List<LanToonInfo>();
 
         foreach (var toon in roster)
         {
@@ -79,17 +81,33 @@ public sealed class InviteManager
                 || toon.CharacterName.Length == 0
                 || toon.CharacterName.Equals(localName, StringComparison.OrdinalIgnoreCase)
                 || isInParty(toon.CharacterName)
-                || IsQueued(toon.CharacterName))
+                || IsQueued(toon.CharacterName)
+                || chosen.Any(c => c.CharacterName.Equals(toon.CharacterName, StringComparison.OrdinalIgnoreCase)))
                 continue;
 
-            _queue.Add((toon, due));
-            due += MinStagger + TimeSpan.FromSeconds(_random.NextDouble() * (MaxStagger - MinStagger).TotalSeconds);
+            chosen.Add(toon);
             slotsTaken++;
-            queued++;
         }
 
-        _log?.Invoke($"Mass invite: {queued} queued");
-        return queued;
+        var due = chosen.Count == 0 ? nowUtc : nowUtc + Prepare(chosen.Select(t => t.CharacterName).ToList());
+        foreach (var toon in chosen)
+        {
+            _queue.Add((toon, due));
+            due += MinStagger + TimeSpan.FromSeconds(_random.NextDouble() * (MaxStagger - MinStagger).TotalSeconds);
+        }
+
+        _log?.Invoke($"Mass invite: {chosen.Count} queued");
+        return chosen.Count;
+    }
+
+    /// <summary>
+    /// The wait before new invites go out: the prepare callback (Auto Busy lifting Busy where it would refuse
+    /// them) says how long; zero without one.
+    /// </summary>
+    private TimeSpan Prepare(IReadOnlyList<string> names)
+    {
+        var lead = _prepare?.Invoke(names) ?? TimeSpan.Zero;
+        return lead < TimeSpan.Zero ? TimeSpan.Zero : lead;
     }
 
     /// <summary>Send due invites. Call every frame. (The queue is not due-ordered — an

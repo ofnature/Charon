@@ -63,6 +63,13 @@ public static class BagMerge
 /// The game's own <c>/itemsort</c> command (TextCommand row 210, read from the game data on 2026-12-05):
 /// <c>clear [category]</c>, <c>condition [category] [condition] [asc|des]</c> (each call adds a rule),
 /// <c>execute [category]</c>. Only words from the command's own lists are ever put in a command.
+///
+/// THE LAST CONDITION DECIDES. The game sorts in passes, one per rule, first rule first, each pass keeping the
+/// order the previous one left among equals - so the rule added LAST is the main key and the earlier ones only
+/// break its ties. Seen live 2026-12-06 in the order table (<c>ItemOrderModuleSorter</c>): 'condition armoury ilv
+/// des' then 'condition armoury id asc' left 5 rules (id adds three: id, id, category), execute started at pass 1
+/// and ran upward, and the armoury came out grouped by category with item level only a tie-break. The tie-break is
+/// therefore sent FIRST and the chosen condition LAST.
 /// </summary>
 public static class ItemSort
 {
@@ -77,19 +84,34 @@ public static class ItemSort
 
     private static readonly HashSet<string> Categories = [Inventory, Armoury];
 
+    /// <summary>The conditions whose order Charon can read back from an item alone, to check a sort landed.</summary>
+    public static bool Checkable(string condition) => condition is "ilv" or "lv" or "id";
+
+    /// <summary>
+    /// Whether a tab's items (in slot order, empty slots left out) are in order by the condition's key. A tab of
+    /// fewer than two items is in order.
+    /// </summary>
+    public static bool InOrder(IReadOnlyList<uint> keys, bool descending)
+    {
+        for (var i = 1; i < keys.Count; i++)
+        {
+            if (descending ? keys[i] > keys[i - 1] : keys[i] < keys[i - 1])
+                return false;
+        }
+
+        return true;
+    }
+
     /// <summary>Clear, one condition per rule, then the tie-break by item id, then execute. Empty when a word
     /// is not one the command knows.</summary>
     public static IReadOnlyList<string> Commands(string category, string condition, bool descending)
     {
         if (!Categories.Contains(category) || !Conditions.Contains(condition))
             return [];
-        var commands = new List<string>
-        {
-            $"/itemsort clear {category}",
-            $"/itemsort condition {category} {condition} {(descending ? "des" : "asc")}",
-        };
+        var commands = new List<string> { $"/itemsort clear {category}" };
         if (condition != "id")
             commands.Add($"/itemsort condition {category} id asc");
+        commands.Add($"/itemsort condition {category} {condition} {(descending ? "des" : "asc")}");
         commands.Add($"/itemsort execute {category}");
         return commands;
     }

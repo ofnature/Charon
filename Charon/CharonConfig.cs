@@ -125,6 +125,18 @@ public sealed class CharonConfig : IPluginConfiguration
     /// <summary>Clear dalamud.log at 90 MiB, before Serilog's 100 MiB limit stops it.</summary>
     public bool LogCleanerEnabled { get; set; } = true;
 
+    /// <summary>Raise chosen plugins' Dalamud log level so their lower lines stay out of /xllog and dalamud.log.</summary>
+    public bool LogQuietEnabled { get; set; }
+
+    /// <summary>The lowest level the chosen plugins still log (a Serilog level; 6 = nothing).</summary>
+    public int LogQuietKeepLevel { get; set; } = 3;
+
+    /// <summary>Internal names of the plugins to quiet.</summary>
+    public List<string> LogQuietPlugins { get; set; } = new();
+
+    /// <summary>Keep the game's full-screen black / white / event fades from being drawn.</summary>
+    public bool NoUiFadeEnabled { get; set; }
+
     /// <summary>Hold the title screen's idle timer at zero so the intro movie never covers the menu.</summary>
     public bool TitleMovieOff { get; set; } = true;
 
@@ -163,6 +175,15 @@ public sealed class CharonConfig : IPluginConfiguration
 
     public bool RefuseStrangerTradesFor(ulong contentId) =>
         contentId != 0 && RefuseStrangerTradesByCharacter.TryGetValue(contentId, out var on) && on;
+
+    /// <summary>Keep the online status on Busy, per character (content id). No entry = off.</summary>
+    public Dictionary<ulong, bool> AutoBusyByCharacter { get; set; } = new();
+
+    public bool AutoBusyFor(ulong contentId) =>
+        contentId != 0 && AutoBusyByCharacter.TryGetValue(contentId, out var on) && on;
+
+    /// <summary>Characters whose Busy Charon put on and has not taken off, so it is known as Charon's after a reload.</summary>
+    public List<ulong> AutoBusyApplied { get; set; } = new();
 
     /// <summary>Repeat a teleport the game refused with "another teleport is already underway" while none is.</summary>
     public bool TeleportLockRetryEnabled { get; set; } = true;

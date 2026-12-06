@@ -47,6 +47,9 @@ public sealed class RelayClient : IDisposable
     /// <summary>Aetherpool arm/armor levels: each box's own while it is in a deep dungeon (AetherpoolMessage JSON).</summary>
     public const string AetherpoolChannel = "charon.aetherpool";
 
+    /// <summary>Auto Busy: who holds Charon's Busy, and requests to lift it (see <c>BusyRelay</c>).</summary>
+    public const string BusyChannel = "charon.busy";
+
     private readonly ICallGateSubscriber<string, string, object?> _publish;
     private readonly ICallGateSubscriber<string, string, object?> _message;
     private readonly IPluginLog _log;
