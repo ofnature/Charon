@@ -30,7 +30,7 @@ namespace Charon;
 
 public sealed class CharonPlugin : IDalamudPlugin
 {
-    public const string PluginVersion = "0.1.75";
+    public const string PluginVersion = "0.1.76";
     private const string CommandName = "/charon";
 
     /// <summary>
@@ -95,7 +95,11 @@ public sealed class CharonPlugin : IDalamudPlugin
     private readonly LoginWindow _loginWindow;
     private bool _domanWindowShown;
     private readonly ChestSearchFilter _chestSearch;
-    private readonly FcChestSearchOverlay _fcSearchOverlay;
+    private readonly AddonSearchOverlay _fcSearchOverlay;
+    private readonly AddonSearchOverlay _bagSearchOverlay;
+    private readonly BagSearchFilter _bagSearch;
+    private readonly FieldInstanceService _fieldInstance;
+    private readonly XaSlaveSettings _xaSlave;
     private readonly PillionRidersWindow _pillionRidersWindow;
     private readonly DeepDungeonMapWindow _ddMapWindow;
     private readonly AetherpoolShare _aetherpool;
@@ -276,6 +280,14 @@ public sealed class CharonPlugin : IDalamudPlugin
     private readonly WindowDockService _windowDock;
     private readonly MoreClients _moreClients;
     private readonly WindowTitleService _windowTitle;
+    private readonly PingDtr _pingDtr;
+    private readonly DalamudLogCleaner _logCleaner;
+    private readonly TitleMovieGuard _titleMovie;
+    private readonly BagTidyService _bagTidy;
+    private readonly StrangerTradeRefuser _tradeRefuser;
+    private AutomationRuns? _runs;
+    private readonly MsqProgressService _msqProgress;
+    private readonly CastBarSlidecast _castBar;
     private readonly AutoLoginService _autoLogin;
 
     /// <summary>The board's last pushed visibility: a user close is a change to RECORD, not to undo.</summary>
@@ -589,7 +601,22 @@ public sealed class CharonPlugin : IDalamudPlugin
         _botRender.Override = () => _perf.OverrideChoice;
         _windowDock = new WindowDockService(_config, () => _jobLevels.LocalContentId, _frameWatch, log);
         _moreClients = new MoreClients(() => _config.MoreClientsEnabled, log);
-        _windowTitle = new WindowTitleService(_config, pluginInterface,
+        var xaSlave = new XaSlaveSettings(pluginInterface);
+        _xaSlave = xaSlave;
+        _fieldInstance = new FieldInstanceService(() => _config.FieldInstanceEnabled, clientState, dataManager, chatGui,
+            dtrBar, gameInterop, xaSlave, log);
+        _bagSearch = new BagSearchFilter(gameGui, dataManager, log);
+        _pingDtr = new PingDtr(dtrBar, () => _config.PingDtrEnabled, xaSlave, log);
+        _msqProgress = new MsqProgressService(() => _config.MsqProgressEnabled, dataManager, gameGui, clientState,
+            xaSlave, log);
+        _castBar = new CastBarSlidecast(_config, gameGui, objectTable, xaSlave, log);
+        _logCleaner = new DalamudLogCleaner(pluginInterface, () => _config.LogCleanerEnabled, xaSlave, log);
+        _titleMovie = new TitleMovieGuard(() => _config.TitleMovieOff, clientState, xaSlave);
+        _bagTidy = new BagTidyService(_config, () => _jobLevels.LocalContentId, clientState, condition, dataManager,
+            _qtyMover, () => _runs?.BusyNames() ?? [], xaSlave, log);
+        _tradeRefuser = new StrangerTradeRefuser(_config, () => _jobLevels.LocalContentId, gameGui,
+            () => _trade.PartnerName, IsTrustedToon, log);
+        _windowTitle = new WindowTitleService(_config, xaSlave,
             () => _objectTable.LocalPlayer?.Name.TextValue, log);
         _autoLogin = new AutoLoginService(clientState, gameGui, objectTable, gameInterop, pluginInterface, dataManager, _config,
             () => _jobLevels.LocalContentId, log);
@@ -620,8 +647,9 @@ public sealed class CharonPlugin : IDalamudPlugin
         // The suite's "stop after this run" (Argus asks before it moves the character). One entry per run that
         // drives the character or its windows; standing switches that react to events are not runs (see AutomationIpc).
         // Built before the main window, whose Debug line reads it.
-        _automationIpc = new AutomationIpc(pluginInterface, new AutomationRuns(
+        _runs = new AutomationRuns(
         [
+            new(BagTidyService.RunName, () => _bagTidy.Busy, _bagTidy.Stop),
             new("FC chest", () => _fcChest.Busy, _fcChest.StopAfterCurrentMove),
             new("retainer fetch", () => _retainerContents.Busy, _retainerContents.StopAfterCurrentMove),
             new("ventures", () => _ventureRunner.Armed, _ventureRunner.StopAfterCurrentRetainer),
@@ -639,7 +667,8 @@ public sealed class CharonPlugin : IDalamudPlugin
             new("duty exit", () => _pendingDutyLeaveUtc != null, AutomationRun.LetItFinish),
             new("follow teleport", () => _pendingTeleportAtUtc != null, () => _pendingTeleportAtUtc = null),
             new("fleet follow", () => _followManager.Following, StopLocalFollow),
-        ]), log);
+        ]);
+        _automationIpc = new AutomationIpc(pluginInterface, _runs, log);
 
         _mainWindow = new MainWindow(_config, SaveConfig, _whitelist, _daedalusIpc, _pillionManager, _inviteManager,
             _healWatch, _groupInvites, _fcChest, _gear, _followManager, ReadRawSeatOccupancy, () => _boardingStatus,
@@ -703,6 +732,15 @@ public sealed class CharonPlugin : IDalamudPlugin
             _windowDock,
             _moreClients,
             _windowTitle,
+            _pingDtr,
+            _msqProgress,
+            _castBar,
+            _logCleaner,
+            _titleMovie,
+            _bagTidy,
+            _tradeRefuser,
+            _fieldInstance,
+            BagSearchStatus,
             _autoLogin,
             _characterPanel,
             _playerRange,
@@ -778,8 +816,11 @@ public sealed class CharonPlugin : IDalamudPlugin
         _windowSystem.AddWindow(_spawnWindow);
 
         _chestSearch = new ChestSearchFilter(gameGui, dataManager, log);
-        _fcSearchOverlay = new FcChestSearchOverlay(gameGui);
+        _fcSearchOverlay = new AddonSearchOverlay(gameGui, "CharonFcChestSearch", "search chest…", "FreeCompanyChest");
         _windowSystem.AddWindow(_fcSearchOverlay);
+        _bagSearchOverlay = new AddonSearchOverlay(gameGui, "CharonBagSearch", "search bags…",
+            "InventoryExpansion", "InventoryLarge", "Inventory");
+        _windowSystem.AddWindow(_bagSearchOverlay);
 
         _ddEsp = new EspOverlayWindow(_objectTable, gameGui, _clientState, log,
             new Charon.Features.DeepDungeon.MobDatabase(),
@@ -875,6 +916,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _addonLifecycle.RegisterListener(AddonEvent.PreFinalize, RetainerListAddonName, OnRetainerListClose);
 
         _pluginInterface.UiBuilder.Draw += _windowSystem.Draw;
+        _pluginInterface.UiBuilder.Draw += _castBar.Draw;
         _pluginInterface.UiBuilder.OpenMainUi += OpenMainWindow;
         _pluginInterface.UiBuilder.OpenConfigUi += OpenMainWindow;
         _framework.Update += OnFrameworkUpdate;
@@ -899,6 +941,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _framework.Update -= _frameLimiter.OnFrameworkUpdate;
         _framework.Update -= OnFrameworkUpdate;
         _pluginInterface.UiBuilder.Draw -= _windowSystem.Draw;
+        _pluginInterface.UiBuilder.Draw -= _castBar.Draw;
         _pluginInterface.UiBuilder.OpenMainUi -= OpenMainWindow;
         _pluginInterface.UiBuilder.OpenConfigUi -= OpenMainWindow;
 
@@ -917,6 +960,10 @@ public sealed class CharonPlugin : IDalamudPlugin
         _autoLogin.Dispose();
         _windowDock.Dispose(); // puts the window back where it was
         _windowTitle.Dispose(); // puts the game's own title back
+        _pingDtr.Dispose(); // stops the ping thread, takes the entry off the server info bar
+        _fieldInstance.Dispose(); // unhooks the zone packet, takes the entry off the server info bar
+        _bagSearch.Dispose(); // undims the bag slots
+        _msqProgress.Dispose(); // puts the plain quest name back in the scenario guide
         _fpsDtr.Dispose(); // takes the entry off the server info bar
         _frameLimiter.Dispose();
         _characterPanel.Dispose();
@@ -1326,6 +1373,14 @@ public sealed class CharonPlugin : IDalamudPlugin
         return (territory, live);
     }
 
+    private bool BagSearchWanted() => _config.BagSearchEnabled && !_xaSlave.IsOn("InventorySearchBarEnabled");
+
+    private string BagSearchStatus() =>
+        !_config.BagSearchEnabled ? "off"
+        : !BagSearchWanted() ? "standing down — XASlave's inventory search bar is on in this client"
+        : !_bagSearchOverlay.IsOpen ? "on — no bag window open"
+        : _bagSearch.Status;
+
     private string EurekaStatus()
     {
         if (!_config.EurekaEspEnabled)
@@ -1533,6 +1588,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _revivalPrompt.Update(now);
         _dutyPop.Update(now);
         _trade.Update(now);
+        _tradeRefuser.Update(now);
         UpdateFollowTeleport(now);
         PublishOwnTransition(); // before the follower runs: our own jump is news for everyone else
         UpdateFleetFollow(now);
@@ -1556,6 +1612,12 @@ public sealed class CharonPlugin : IDalamudPlugin
         _windowDock.Update(now);
         _moreClients.Update();
         _windowTitle.Update(now);
+        _pingDtr.Update();
+        _fieldInstance.Update();
+        _msqProgress.Update(now);
+        _logCleaner.Update(now);
+        _titleMovie.Update();
+        _bagTidy.Update(now);
         _autoLogin.Update(now);
         _retainerContents.Update(now);
         _retainerSelector.Update(now);
@@ -1653,6 +1715,8 @@ public sealed class CharonPlugin : IDalamudPlugin
         // Search bar rides the FC chest window; the filter also runs while it closes (restores alpha).
         _fcSearchOverlay.IsOpen = _config.FcChestSearchEnabled && _fcChest.IsChestOpen();
         _chestSearch.Update(_fcSearchOverlay.IsOpen ? _fcSearchOverlay.Query : string.Empty);
+        _bagSearchOverlay.IsOpen = BagSearchWanted() && _bagSearchOverlay.AnyVisible();
+        _bagSearch.Update(_bagSearchOverlay.IsOpen ? _bagSearchOverlay.Query : string.Empty);
         RestoreTargetIfDue(now);
         UpdateHealWatch(now);
         _groupInvites.Update(now);

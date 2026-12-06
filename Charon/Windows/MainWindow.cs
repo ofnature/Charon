@@ -60,6 +60,7 @@ public sealed class MainWindow : Window
         Weeklies,
         DomanDonate,
         Tweaks,
+        Upkeep,
         DeepDungeon,
         Variant,
         Eureka,
@@ -142,6 +143,15 @@ public sealed class MainWindow : Window
     private readonly WindowDockService _windowDock;
     private readonly MoreClients _moreClients;
     private readonly WindowTitleService _windowTitle;
+    private readonly PingDtr _pingDtr;
+    private readonly FieldInstanceService _fieldInstance;
+    private readonly Func<string> _bagSearchStatus;
+    private readonly DalamudLogCleaner _logCleaner;
+    private readonly TitleMovieGuard _titleMovie;
+    private readonly BagTidyService _bagTidy;
+    private readonly StrangerTradeRefuser _tradeRefuser;
+    private readonly MsqProgressService _msqProgress;
+    private readonly CastBarSlidecast _castBar;
     private readonly AutoLoginService _autoLogin;
     private readonly CharacterPanelService _characterPanel;
     private readonly PlayerDrawLimiter _playerRange;
@@ -264,6 +274,15 @@ public sealed class MainWindow : Window
         WindowDockService windowDock,
         MoreClients moreClients,
         WindowTitleService windowTitle,
+        PingDtr pingDtr,
+        MsqProgressService msqProgress,
+        CastBarSlidecast castBar,
+        DalamudLogCleaner logCleaner,
+        TitleMovieGuard titleMovie,
+        BagTidyService bagTidy,
+        StrangerTradeRefuser tradeRefuser,
+        FieldInstanceService fieldInstance,
+        Func<string> bagSearchStatus,
         AutoLoginService autoLogin,
         CharacterPanelService characterPanel,
         PlayerDrawLimiter playerRange,
@@ -329,6 +348,15 @@ public sealed class MainWindow : Window
         _windowDock = windowDock;
         _moreClients = moreClients;
         _windowTitle = windowTitle;
+        _pingDtr = pingDtr;
+        _msqProgress = msqProgress;
+        _castBar = castBar;
+        _logCleaner = logCleaner;
+        _titleMovie = titleMovie;
+        _bagTidy = bagTidy;
+        _tradeRefuser = tradeRefuser;
+        _fieldInstance = fieldInstance;
+        _bagSearchStatus = bagSearchStatus;
         _autoLogin = autoLogin;
         _characterPanel = characterPanel;
         _playerRange = playerRange;
@@ -600,6 +628,9 @@ public sealed class MainWindow : Window
         DrawCategoryHeader("Tweaks");
         if (SidebarTab.Draw("Tweaks", FontAwesomeIcon.Magic, _section == Section.Tweaks))
             _section = Section.Tweaks;
+        if (SidebarTab.Draw("Upkeep", FontAwesomeIcon.Broom, _section == Section.Upkeep,
+                _bagTidy.Busy ? "busy" : null))
+            _section = Section.Upkeep;
 
         DrawCategoryHeader("Dungeon");
         if (SidebarTab.Draw("Deep Dungeon", FontAwesomeIcon.Map, _section == Section.DeepDungeon))
@@ -644,6 +675,7 @@ public sealed class MainWindow : Window
             case Section.Weeklies: DrawWeekliesSection(); break;
             case Section.DomanDonate: DrawDomanSection(); break;
             case Section.Tweaks: DrawTweaksSection(); break;
+            case Section.Upkeep: DrawUpkeepSection(); break;
             case Section.DeepDungeon: DrawDeepDungeonSection(); break;
             case Section.Variant: DrawVariantSection(); break;
             case Section.Eureka: DrawEurekaSection(); break;
@@ -3256,6 +3288,134 @@ public sealed class MainWindow : Window
 
     private int ReadyRetainerCount() => _retainers.Read(DateTime.UtcNow).Count(RetainerReady);
 
+    private void DrawUpkeepSection()
+    {
+        DrawPageHeader("Upkeep");
+        var cid = _localContentId();
+
+        CharonTheme.SectionHeader("Merge and sort");
+        if (cid == 0)
+        {
+            ImGui.TextColored(CharonTheme.TextDim, "Log in: these settings are kept per character.");
+        }
+        else
+        {
+            var tidy = _config.BagTidyFor(cid);
+            var auto = tidy.Auto;
+            if (ImGui.Checkbox("Automatically (this character)##bagtidy", ref auto))
+            {
+                tidy.Auto = auto;
+                _save();
+            }
+            CharonTheme.HelpMarker("Merges part-stacks of the same item in your bags, then sorts the bags and\n"
+                                   + "the armoury chest with the game's own /itemsort. Runs 20 seconds after\n"
+                                   + "logging in and every 30 minutes, never in combat, in a duty, in a window\n"
+                                   + "or while another Charon run (FC chest, retainers, gear...) is moving items.\n\n"
+                                   + "Stands down while XASlave's Auto Merge or Auto Sort Items is on in this client.");
+            ImGui.SameLine();
+            using (ImRaii.Disabled(_bagTidy.Busy))
+            {
+                if (ImGui.SmallButton("Merge and sort now##bagtidy"))
+                    _bagTidy.Start();
+            }
+            if (_bagTidy.Busy)
+            {
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Stop##bagtidy"))
+                    _bagTidy.Stop();
+            }
+
+            ImGui.Indent();
+            var merge = tidy.Merge;
+            if (ImGui.Checkbox("Merge part-stacks##bagtidy", ref merge))
+            {
+                tidy.Merge = merge;
+                _save();
+            }
+            var free = _bagTidy.SlotsToFree();
+            ImGui.SameLine();
+            ImGui.TextColored(CharonTheme.TextDim, free > 0 ? $"(would free {free} slot(s) now)" : "(nothing to merge now)");
+
+            DrawSortRow("Sort the bags", "inv", tidy.SortInventory, tidy.InventoryBy, tidy.InventoryDescending,
+                (on, by, des) => { tidy.SortInventory = on; tidy.InventoryBy = by; tidy.InventoryDescending = des; });
+            DrawSortRow("Sort the armoury chest", "arm", tidy.SortArmoury, tidy.ArmouryBy, tidy.ArmouryDescending,
+                (on, by, des) => { tidy.SortArmoury = on; tidy.ArmouryBy = by; tidy.ArmouryDescending = des; });
+            ImGui.Unindent();
+        }
+        DrawStatusLine(_bagTidy.Status, CharonTheme.TextDim);
+
+        ImGui.Spacing();
+        CharonTheme.SectionHeader("Trades");
+        if (cid == 0)
+        {
+            ImGui.TextColored(CharonTheme.TextDim, "Log in: this setting is kept per character.");
+        }
+        else
+        {
+            var refuse = _config.RefuseStrangerTradesFor(cid);
+            if (ImGui.Checkbox("Refuse trades from strangers (this character)##refusetrade", ref refuse))
+            {
+                _config.RefuseStrangerTradesByCharacter[cid] = refuse;
+                _save();
+            }
+            CharonTheme.HelpMarker("Cancels a trade window opened with anyone who is not a trusted fleet toon\n"
+                                   + "(the LAN roster and the Trusted List - the same toons the trade mirror\n"
+                                   + "answers). Meant for unattended characters; leave it off on one you play\n"
+                                   + "if you trade with other people.\n\n"
+                                   + "Kept per character.");
+        }
+        DrawStatusLine(ScrambleIn(_tradeRefuser.Status), CharonTheme.TextDim);
+
+        ImGui.Spacing();
+        CharonTheme.SectionHeader("Title screen");
+        var movie = _config.TitleMovieOff;
+        if (ImGui.Checkbox("Never play the title screen's intro movie##titlemovie", ref movie))
+        {
+            _config.TitleMovieOff = movie;
+            _save();
+        }
+        CharonTheme.HelpMarker("The game plays its intro movie once the title screen has sat idle for a\n"
+                               + "while. This keeps the title menu up instead, so a client waiting there\n"
+                               + "(after a relaunch, or for auto login) always shows its menu.\n\n"
+                               + "Stands down while XASlave's Disable Title Screen Movie is on in this client.");
+        DrawStatusLine(_titleMovie.Status, CharonTheme.TextDim);
+    }
+
+    private void DrawSortRow(string label, string id, bool on, string by, bool descending, Action<bool, string, bool> set)
+    {
+        if (ImGui.Checkbox($"{label}##sort{id}", ref on))
+        {
+            set(on, by, descending);
+            _save();
+        }
+
+        if (!on)
+            return;
+        ImGui.SameLine();
+        ImGui.TextColored(CharonTheme.TextDim, "by");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(110);
+        if (ImGui.BeginCombo($"##sortby{id}", by))
+        {
+            foreach (var condition in ItemSort.Conditions)
+            {
+                if (ImGui.Selectable(condition, condition == by))
+                {
+                    set(on, condition, descending);
+                    _save();
+                }
+            }
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Checkbox($"highest first##sortdes{id}", ref descending))
+        {
+            set(on, by, descending);
+            _save();
+        }
+    }
+
     private void DrawTweaksSection()
     {
         DrawPageHeader("Tweaks");
@@ -3314,6 +3474,82 @@ public sealed class MainWindow : Window
                                + "It is green while the frame limiter is holding a limit. Click it to switch\n"
                                + "the foreground limit on or off.\n\n"
                                + "Dalamud's own settings (Server Info Bar) can also hide or reorder it.");
+
+        var ping = _config.PingDtrEnabled;
+        if (ImGui.Checkbox("Ping in the server info bar##pingdtr", ref ping))
+        {
+            _config.PingDtrEnabled = ping;
+            _save();
+        }
+        CharonTheme.HelpMarker("Shows the round trip to the game server you are on, as 'Ping: 83 ms'.\n"
+                               + "The server is taken from the client's own connections and pinged every\n"
+                               + "2 seconds; the figure is the average of the last three answers. It is the\n"
+                               + "network's delay, not the game's own processing on top of it.\n\n"
+                               + "Stands down while XASlave's network latency display is on in this client.");
+
+        var msq = _config.MsqProgressEnabled;
+        if (ImGui.Checkbox("Main scenario progress in the scenario guide##msqprogress", ref msq))
+        {
+            _config.MsqProgressEnabled = msq;
+            _save();
+        }
+        CharonTheme.HelpMarker("Adds how many main scenario quests are left, and how much of the story is\n"
+                               + "done, after the next quest in the game's scenario guide:\n"
+                               + "  A Rush of Cold Wind (3 / 99.7%)\n\n"
+                               + "The count includes the quest you are on. Story branches you did not take\n"
+                               + "(starting city, Grand Company) are not counted.\n\n"
+                               + "Stands down while XASlave's MSQ progress is on in this client.");
+
+        var slide = _config.CastBarSlidecastEnabled;
+        if (ImGui.Checkbox("Slidecast marker on the cast bar##slidecast", ref slide))
+        {
+            _config.CastBarSlidecastEnabled = slide;
+            _save();
+        }
+        CharonTheme.HelpMarker("Marks the point on your cast bar after which moving no longer cancels the\n"
+                               + "cast. The line is amber until the cast passes it, then green.\n\n"
+                               + "The first cast after Charon loads is used to find the bar, so the marker\n"
+                               + "appears from the second one.\n\n"
+                               + "Stands down while XASlave's Better cast bar is on in this client.");
+        if (slide)
+        {
+            ImGui.Indent();
+            ImGui.SetNextItemWidth(220);
+            var window = _config.CastBarSlidecastMs;
+            if (ImGui.SliderInt("Window (ms)##slidecast", ref window, Slidecast.MinMs, Slidecast.MaxMs))
+            {
+                _config.CastBarSlidecastMs = window;
+                _save();
+            }
+            ImGui.Unindent();
+        }
+
+        var bagSearch = _config.BagSearchEnabled;
+        if (ImGui.Checkbox("Search bar on the bags##bagsearch", ref bagSearch))
+        {
+            _config.BagSearchEnabled = bagSearch;
+            _save();
+        }
+        CharonTheme.HelpMarker("A search field on the title bar of your bags (any of the three layouts).\n"
+                               + "Slots whose item name does not contain what you type are dimmed.\n\n"
+                               + "Charon works out which bag page each grid is showing by comparing the icons\n"
+                               + "on screen with your bags; a grid it cannot match is left undimmed rather\n"
+                               + "than guessed at.\n\n"
+                               + "Stands down while XASlave's inventory search bar is on in this client.");
+
+        var fieldInstance = _config.FieldInstanceEnabled;
+        if (ImGui.Checkbox("Instance id in Eureka, Bozja and the Occult Crescent##fieldinstance", ref fieldInstance))
+        {
+            _config.FieldInstanceEnabled = fieldInstance;
+            _save();
+        }
+        CharonTheme.HelpMarker("Shows which instance of the zone you are in, as 'Instance 1234', in the\n"
+                               + "server info bar, and says it once in chat on arrival. Two characters with\n"
+                               + "the same number are in the same instance.\n\n"
+                               + "The number comes with the zone's loading, so after Charon is reloaded\n"
+                               + "inside the zone it is unknown until the next zone change.\n\n"
+                               + "Stands down while XASlave's field operations instance display is on in\n"
+                               + "this client.");
 
         var dock = _config.EdgeDockEnabled;
         if (ImGui.Checkbox("Edge tabs##dock", ref dock))
@@ -3560,6 +3796,9 @@ public sealed class MainWindow : Window
         DrawWindowTitleBlock();
 
         ImGui.Spacing();
+        DrawLogCleanerBlock();
+
+        ImGui.Spacing();
         DrawAfkGuardBlock();
 
         ImGui.Spacing();
@@ -3567,6 +3806,36 @@ public sealed class MainWindow : Window
 
         ImGui.Spacing();
         DrawBotRenderBlock();
+    }
+
+    private void DrawLogCleanerBlock()
+    {
+        var on = _config.LogCleanerEnabled;
+        if (ImGui.Checkbox("Clear the Dalamud log before it fills##logcleaner", ref on))
+        {
+            _config.LogCleanerEnabled = on;
+            _save();
+        }
+        CharonTheme.HelpMarker("Dalamud stops writing dalamud.log once it reaches 100 MiB, and nothing more\n"
+                               + "is logged until the game restarts. This checks the size once a minute and\n"
+                               + "clears the log at 90 MiB, keeping the most recent 10 MiB in dalamud.old.log\n"
+                               + "(what Dalamud itself keeps when the game starts). New entries carry on in the\n"
+                               + "same file. The /xllog window is not touched.\n\n"
+                               + "Stands down while XASlave's automatic log cleanup is on in this client.");
+        ImGui.SameLine();
+        using (ImRaii.Disabled(_logCleaner.Busy))
+        {
+            if (ImGui.SmallButton("Clear now##logcleaner"))
+                _logCleaner.CleanNow();
+        }
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            var size = _logCleaner.CurrentSize();
+            ImGui.SetTooltip(size < 0
+                ? "Archive and clear dalamud.log now."
+                : $"Archive and clear dalamud.log now (it is {LogCleanup.Size(size)}).");
+        }
+        DrawStatusLine(_logCleaner.Status, CharonTheme.TextDim);
     }
 
     private void DrawWindowTitleBlock()
@@ -3622,6 +3891,9 @@ public sealed class MainWindow : Window
     private void DrawEurekaSection()
     {
         DrawPageHeader("Eureka");
+
+        DrawStatusLine($"Instance: {_fieldInstance.Status}", CharonTheme.TextDim);
+        ImGui.Spacing();
 
         var esp = _config.EurekaEspEnabled;
         if (ImGui.Checkbox("Eureka ESP overlay##eureka", ref esp))
@@ -4683,6 +4955,15 @@ public sealed class MainWindow : Window
         DrawStatusLine($"Window dock: {_windowDock.Status}");
         DrawStatusLine($"More clients: {_moreClients.Status}");
         DrawStatusLine($"Window title: {ScrambleIn(_windowTitle.Status)}");
+        DrawStatusLine($"Ping: {_pingDtr.Status}");
+        DrawStatusLine($"Field instance: {_fieldInstance.Status}");
+        DrawStatusLine($"Bag search: {_bagSearchStatus()}");
+        DrawStatusLine($"MSQ progress: {_msqProgress.Status}");
+        DrawStatusLine($"Cast bar: {_castBar.Status}");
+        DrawStatusLine($"Log cleaner: {_logCleaner.Status}");
+        DrawStatusLine($"Bag tidy: {_bagTidy.Status}");
+        DrawStatusLine($"Refuse trades: {ScrambleIn(_tradeRefuser.Status)}");
+        DrawStatusLine($"Title movie: {_titleMovie.Status}");
         DrawStatusLine($"Auto login: {ScrambleIn(_autoLogin.Status)}");
         DrawStatusLine($"Relaunch: {ScrambleIn(_autoLogin.RelaunchStatus)}");
         DrawStatusLine($"Loot: {_lootStatus()}");

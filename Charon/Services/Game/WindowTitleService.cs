@@ -1,12 +1,8 @@
 using System;
 using System.Diagnostics;
-using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.Json;
 using Charon.Features.Tweaks;
-using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 
 namespace Charon.Services.Game;
@@ -21,7 +17,6 @@ namespace Charon.Services.Game;
 public sealed class WindowTitleService : IDisposable
 {
     private static readonly TimeSpan CheckEvery = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan OtherPluginCheckEvery = TimeSpan.FromSeconds(10);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -31,24 +26,22 @@ public sealed class WindowTitleService : IDisposable
     private static extern int GetWindowTextW(nint window, StringBuilder text, int capacity);
 
     private readonly CharonConfig _config;
-    private readonly IDalamudPluginInterface _pluginInterface;
+    private readonly XaSlaveSettings _xaSlave;
     private readonly Func<string?> _characterName;
     private readonly IPluginLog _log;
     private readonly int _processId = Environment.ProcessId;
 
     private nint _window;
     private DateTime _nextCheckUtc;
-    private DateTime _nextOtherPluginCheckUtc;
-    private bool _xaSlaveRenaming;
     private string? _lastSet;
     private int _overwrites;
     private string _status = "not checked yet";
 
-    public WindowTitleService(CharonConfig config, IDalamudPluginInterface pluginInterface,
+    public WindowTitleService(CharonConfig config, XaSlaveSettings xaSlave,
         Func<string?> characterName, IPluginLog log)
     {
         _config = config;
-        _pluginInterface = pluginInterface;
+        _xaSlave = xaSlave;
         _characterName = characterName;
         _log = log;
     }
@@ -69,13 +62,7 @@ public sealed class WindowTitleService : IDisposable
             return;
         }
 
-        if (nowUtc >= _nextOtherPluginCheckUtc)
-        {
-            _nextOtherPluginCheckUtc = nowUtc + OtherPluginCheckEvery;
-            _xaSlaveRenaming = XaSlaveRenamerOn();
-        }
-
-        if (_xaSlaveRenaming)
+        if (_xaSlave.IsOn("WindowRenamerEnabled"))
         {
             _lastSet = null; // the title is XASlave's now; never "put back" over it
             _overwrites = 0;
@@ -138,25 +125,5 @@ public sealed class WindowTitleService : IDisposable
         var text = new StringBuilder(256);
         GetWindowTextW(_window, text, text.Capacity);
         return text.ToString();
-    }
-
-    /// <summary>XASlave is loaded and its Window Renamer is switched on (read from its config file).</summary>
-    private bool XaSlaveRenamerOn()
-    {
-        try
-        {
-            if (!_pluginInterface.InstalledPlugins.Any(p => p.IsLoaded && p.InternalName == "XASlave"))
-                return false;
-            var file = Path.Combine(_pluginInterface.ConfigFile.DirectoryName ?? string.Empty, "XASlave.json");
-            if (!File.Exists(file))
-                return false;
-            using var json = JsonDocument.Parse(File.ReadAllText(file));
-            return json.RootElement.TryGetProperty("WindowRenamerEnabled", out var enabled)
-                   && enabled.ValueKind == JsonValueKind.True;
-        }
-        catch
-        {
-            return false; // unreadable: assume it is not in the way
-        }
     }
 }

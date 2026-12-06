@@ -9,22 +9,26 @@ using FFXIVClientStructs.FFXIV.Component.GUI;
 namespace Charon.Windows;
 
 /// <summary>
-/// A search bar riding the game's Free Company chest window (the FCCH idea, reimplemented):
-/// a frameless ImGui input anchored over the addon's title bar; whatever is typed dims the
-/// slots that don't match via <see cref="ChestSearchFilter"/>. Opened/closed by the plugin
-/// from the addon's visibility, so it can never outlive the window it decorates.
+/// A search bar riding a game window's title bar - the Free Company chest (the FCCH idea, reimplemented)
+/// and the bags: a frameless ImGui input anchored over the first VISIBLE window of the names given;
+/// whatever is typed dims the slots that don't match (<see cref="ChestSearchFilter"/>,
+/// <see cref="BagSearchFilter"/>). Opened/closed by the plugin from the window's visibility, so it can
+/// never outlive the window it decorates.
 /// </summary>
-public sealed unsafe class FcChestSearchOverlay : Window
+public sealed unsafe class AddonSearchOverlay : Window
 {
-    private const string ChestAddonName = "FreeCompanyChest";
     private const float BarWidth = 200f;
 
     private readonly IGameGui _gameGui;
+    private readonly string[] _addonNames;
+    private readonly string _hint;
 
-    public FcChestSearchOverlay(IGameGui gameGui)
-        : base("##CharonFcChestSearch")
+    public AddonSearchOverlay(IGameGui gameGui, string id, string hint, params string[] addonNames)
+        : base($"##{id}")
     {
         _gameGui = gameGui;
+        _addonNames = addonNames;
+        _hint = hint;
 
         Flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground
                 | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoSavedSettings
@@ -37,13 +41,27 @@ public sealed unsafe class FcChestSearchOverlay : Window
     /// <summary>The live query, read by the plugin tick and fed to the filter.</summary>
     public string Query { get; private set; } = string.Empty;
 
+    /// <summary>True while one of the windows it rides is on screen.</summary>
+    public bool AnyVisible() => Visible() != null;
+
+    private AtkUnitBase* Visible()
+    {
+        foreach (var name in _addonNames)
+        {
+            var addon = _gameGui.GetAddonByName(name);
+            if (!addon.IsNull && addon.IsVisible)
+                return (AtkUnitBase*)addon.Address;
+        }
+
+        return null;
+    }
+
     public override void PreDraw()
     {
-        var addon = _gameGui.GetAddonByName(ChestAddonName);
-        if (addon.IsNull)
+        var unit = Visible();
+        if (unit == null)
             return;
 
-        var unit = (AtkUnitBase*)addon.Address;
         var header = unit->WindowHeaderCollisionNode;
         var root = unit->RootNode;
         if (header == null || root == null)
@@ -70,7 +88,7 @@ public sealed unsafe class FcChestSearchOverlay : Window
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 10f);
         ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.05f, 0.05f, 0.07f, 0.85f));
         var query = Query;
-        if (ImGui.InputTextWithHint("##fcsearch", "search chest…", ref query, 64))
+        if (ImGui.InputTextWithHint("##search", _hint, ref query, 64))
             Query = query;
         ImGui.PopStyleColor();
         ImGui.PopStyleVar();

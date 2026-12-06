@@ -104,6 +104,66 @@ public sealed class CharonConfig : IPluginConfiguration
     /// <summary>The frame rate in the server info bar (beside the game's clock).</summary>
     public bool FpsDtrEnabled { get; set; } = true;
 
+    /// <summary>The ping to the game server in the server info bar.</summary>
+    public bool PingDtrEnabled { get; set; } = true;
+
+    /// <summary>Which instance of Eureka / Bozja / the Occult Crescent this client is in: server info bar + a chat line.</summary>
+    public bool FieldInstanceEnabled { get; set; } = true;
+
+    /// <summary>A search bar on the bag windows that dims the slots that do not match.</summary>
+    public bool BagSearchEnabled { get; set; } = true;
+
+    /// <summary>Main scenario quests left and the share done, after the next quest in the scenario guide.</summary>
+    public bool MsqProgressEnabled { get; set; } = true;
+
+    /// <summary>The slidecast marker on the game's cast bar.</summary>
+    public bool CastBarSlidecastEnabled { get; set; } = true;
+
+    /// <summary>How long before the end of a cast moving no longer cancels it.</summary>
+    public int CastBarSlidecastMs { get; set; } = 500;
+
+    /// <summary>Clear dalamud.log at 90 MiB, before Serilog's 100 MiB limit stops it.</summary>
+    public bool LogCleanerEnabled { get; set; } = true;
+
+    /// <summary>Hold the title screen's idle timer at zero so the intro movie never covers the menu.</summary>
+    public bool TitleMovieOff { get; set; } = true;
+
+    /// <summary>Merge part-stacks and sort, per character (keyed by content id). No entry = nothing automatic.</summary>
+    public Dictionary<ulong, BagTidySetting> BagTidyByCharacter { get; set; } = new();
+
+    /// <summary>This character's entry, created on first use. Content id 0 gets a throwaway entry that is never stored.</summary>
+    public BagTidySetting BagTidyFor(ulong contentId)
+    {
+        if (contentId == 0)
+            return new BagTidySetting();
+        if (!BagTidyByCharacter.TryGetValue(contentId, out var setting))
+        {
+            setting = new BagTidySetting();
+            BagTidyByCharacter[contentId] = setting;
+        }
+
+        return setting;
+    }
+
+    /// <summary>One character's merge-and-sort. A new entry merges and sorts on the button only.</summary>
+    public sealed class BagTidySetting
+    {
+        public bool Auto { get; set; }
+        public bool Merge { get; set; } = true;
+        public bool SortInventory { get; set; } = true;
+        public string InventoryBy { get; set; } = "category";
+        public bool InventoryDescending { get; set; }
+        public bool SortArmoury { get; set; } = true;
+        public string ArmouryBy { get; set; } = "ilv";
+        public bool ArmouryDescending { get; set; } = true;
+    }
+
+    /// <summary>Cancel trades from anyone who is not a trusted fleet toon, per character. No entry = off.</summary>
+    public Dictionary<ulong, bool> RefuseStrangerTradesByCharacter { get; set; } = new();
+
+    public bool RefuseStrangerTradesFor(ulong contentId) =>
+        contentId != 0 && RefuseStrangerTradesByCharacter.TryGetValue(contentId, out var on) && on;
+
     /// <summary>The Tweaks page's groups that are expanded (by label); the rest are collapsed.</summary>
     public List<string> TweaksOpenGroups { get; set; } = new();
 
