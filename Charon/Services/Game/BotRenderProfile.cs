@@ -78,6 +78,15 @@ public sealed unsafe class BotRenderProfile : IDisposable
     /// <summary>What the profile wants turned down as of the last update; empty when nothing.</summary>
     public string Applied { get; private set; } = string.Empty;
 
+    /// <summary>The picture is still turned down: the 3D resolution is held, or the upscaler has not
+    /// been handed back yet. The window dock waits for this before swapping a window into the main
+    /// region, so the resize and the upscaler switch do not land in the same frames.</summary>
+    public bool PictureTurnedDown => _heldScale != null || _savedUpscaler != null;
+
+    /// <summary>When the profile last turned the picture back up (resolution or upscaler); null if
+    /// it has not this session.</summary>
+    public DateTime? PictureChangedUtc { get; private set; }
+
     /// <summary>In combat, or within the linger after it, as of the last update.</summary>
     public bool InCombat { get; private set; }
 
@@ -324,6 +333,7 @@ public sealed unsafe class BotRenderProfile : IDisposable
                 _holding = false;
                 if (_gameConfig.TryGet(SystemConfigOption.GraphicsRezoScale, out uint percent) && percent > 0)
                     graphics->GraphicsRezoScale = percent / 100f;
+                PictureChangedUtc = DateTime.UtcNow;
             }
 
             return;
@@ -347,6 +357,7 @@ public sealed unsafe class BotRenderProfile : IDisposable
         _savedUpscaler = null;
         _handBackFrames = 0;
         _holding = false;
+        PictureChangedUtc = DateTime.UtcNow;
         _log.Info($"Bot render: put the upscaler back to type {saved}");
     }
 

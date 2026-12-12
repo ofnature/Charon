@@ -107,7 +107,41 @@ public class RelaunchPolicyTests
         Assert.Contains("\u2019\u2019", script);
     }
 
+    [Fact]
+    public void Maintenance_SeenJustBeforeOrAfterTheError_StopsTheRelaunch()
+    {
+        // 2026-12-07: Korha's 5006 came 0.3s BEFORE the others' 1015.
+        var error = T0;
+        Assert.True(RelaunchPolicy.MaintenanceAround(error + TimeSpan.FromSeconds(0.3), error));
+        Assert.True(RelaunchPolicy.MaintenanceAround(error - TimeSpan.FromSeconds(30), error));
+        Assert.True(RelaunchPolicy.MaintenanceAround(error + TimeSpan.FromMinutes(4), error)); // before a later try
+        Assert.False(RelaunchPolicy.MaintenanceAround(error - TimeSpan.FromMinutes(5), error)); // an old maintenance
+        Assert.False(RelaunchPolicy.MaintenanceAround(null, error));
+    }
+
+    [Fact]
+    public void TheMaintenanceMark_ReadsBackOnlyWhenItIsAMark()
+    {
+        Assert.Equal(T0, RelaunchPolicy.ReadMaintenanceMark(RelaunchPolicy.MaintenanceMark(T0) + "\r\n"));
+        Assert.Null(RelaunchPolicy.ReadMaintenanceMark(null));
+        Assert.Null(RelaunchPolicy.ReadMaintenanceMark(""));
+        Assert.Null(RelaunchPolicy.ReadMaintenanceMark("-5"));
+        Assert.Null(RelaunchPolicy.ReadMaintenanceMark("yesterday"));
+        Assert.Null(RelaunchPolicy.ReadMaintenanceMark("99999999999999999999"));
+    }
+
+    [Fact]
+    public void TheHelper_ChecksForMaintenanceAfterTheWait_BeforeClaimingTheTicket()
+    {
+        var script = Script(string.Empty);
+        var check = script.IndexOf("lobby-maintenance.txt", StringComparison.Ordinal);
+        Assert.True(check > script.IndexOf("Start-Sleep", StringComparison.Ordinal));
+        Assert.True(check < script.IndexOf("Move-Item", StringComparison.Ordinal));
+        Assert.Contains($"-ge {(T0 - RelaunchPolicy.SameMoment).Ticks}L", script);
+    }
+
     private static string Script(string argument) =>
-        RelaunchPolicy.HelperScript(1234, new RelaunchTicket(42, "Miso'rry \u2019", 1, T0),
-            @"C:\it's\pending.json", @"C:\it's\started.json", @"C:\launcher\XIVLauncher.exe", argument);
+        RelaunchPolicy.HelperScript(1234, new RelaunchTicket(42, "Miso'rry \u2019", 1, T0 + TimeSpan.FromMinutes(1)),
+            @"C:\it's\pending.json", @"C:\it's\started.json", @"C:\launcher\XIVLauncher.exe", argument,
+            @"C:\Charon\lobby-maintenance.txt", T0);
 }

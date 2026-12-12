@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using Charon.Features.Tweaks;
 
@@ -166,5 +167,51 @@ public sealed class WindowDockTests
     public void Off_NeverMovesAnything()
     {
         Assert.Equal(DockMove.Stay, WindowDock.Decide(DockMode.Off, DockPlace.None, focused: true, true));
+    }
+    [Fact]
+    public void Where_FindsTheSlotOrMainTheWindowAlreadySitsIn()
+    {
+        var layout = WindowDock.Strip(Work, 3);
+        Assert.Equal((DockPlace.Main, 0), WindowDock.Where(layout, layout.Main));
+        Assert.Equal((DockPlace.Dock, 2), WindowDock.Where(layout, layout.Slots[2]));
+
+        var s1 = layout.Slots[1];
+        Assert.Equal((DockPlace.Dock, 1), WindowDock.Where(layout, s1 with { Left = s1.Left + 1, Height = s1.Height - 2 }));
+    }
+
+    [Fact]
+    public void Where_IsNothing_ForAMaximisedOrHalfMovedWindow()
+    {
+        var layout = WindowDock.Strip(Work, 3);
+        Assert.Null(WindowDock.Where(layout, new Box(-8, -8, 1936, 1048))); // maximised: a fresh client
+        Assert.Null(WindowDock.Where(layout, layout.Slots[0] with { Left = layout.Slots[0].Left + 40 })); // dragged
+        Assert.Null(WindowDock.Where(layout, new Box(-1920, 23, 1024, 720))); // the game's own start size
+    }
+
+    [Fact]
+    public void ASwapIn_WaitsWhileThePictureIsStillTurnedDown()
+    {
+        Assert.True(WindowDock.HoldSwapIn(true, null, TimeSpan.Zero));
+        Assert.True(WindowDock.HoldSwapIn(true, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
+    public void ASwapIn_WaitsALittleAfterThePictureWasTurnedBackUp_ThenGoes()
+    {
+        Assert.True(WindowDock.HoldSwapIn(false, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(300)));
+        Assert.False(WindowDock.HoldSwapIn(false, WindowDock.RenderSettle, TimeSpan.FromMilliseconds(600)));
+    }
+
+    [Fact]
+    public void ASwapIn_WithNoRenderProfile_DoesNotWait()
+    {
+        Assert.False(WindowDock.HoldSwapIn(false, null, TimeSpan.Zero));
+        Assert.False(WindowDock.HoldSwapIn(false, TimeSpan.FromHours(1), TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void ASwapIn_NeverWaitsLongerThanTheLimit()
+    {
+        Assert.False(WindowDock.HoldSwapIn(true, TimeSpan.Zero, WindowDock.RenderWaitLimit));
     }
 }

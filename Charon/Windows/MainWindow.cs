@@ -150,6 +150,7 @@ public sealed class MainWindow : Window
     private readonly AutoBusyService _autoBusy;
     private readonly PluginLogQuieter _logQuiet;
     private readonly UiFadeSuppressor _uiFade;
+    private readonly ChatCleaner _chatCleaner;
     private string _logQuietFilter = string.Empty;
     private readonly Action _openDalamudLog;
     private readonly Func<string> _bagSearchStatus;
@@ -301,6 +302,7 @@ public sealed class MainWindow : Window
         AutoBusyService autoBusy,
         PluginLogQuieter logQuiet,
         UiFadeSuppressor uiFade,
+        ChatCleaner chatCleaner,
         Action openDalamudLog)
         : base("Charon##CharonMain")
     {
@@ -375,6 +377,7 @@ public sealed class MainWindow : Window
         _autoBusy = autoBusy;
         _logQuiet = logQuiet;
         _uiFade = uiFade;
+        _chatCleaner = chatCleaner;
         _openDalamudLog = openDalamudLog;
         _autoLogin = autoLogin;
         _characterPanel = characterPanel;
@@ -1233,6 +1236,8 @@ public sealed class MainWindow : Window
 
         DrawStatusLine(ScrambleIn(_autoLogin.Status), CharonTheme.TextDim);
 
+        DrawStyxBlock();
+
         ImGui.Spacing();
 
         ImGui.TextColored(CharonTheme.TextSecondary, "Movement");
@@ -1251,6 +1256,58 @@ public sealed class MainWindow : Window
         ImGui.Spacing();
         ImGui.TextColored(CharonTheme.TextDisabled,
             $"Daedalus IPC: {(_roster.IsAvailable ? "connected" : "unavailable — manual whitelist only")}");
+    }
+
+    /// <summary>This character's settings in Styx, the companion app. The same file Styx edits, so a
+    /// change here shows there and the other way round.</summary>
+    private void DrawStyxBlock()
+    {
+        ImGui.Spacing();
+        ImGui.TextColored(CharonTheme.TextSecondary, "Styx (companion app)");
+        CharonTheme.HelpMarker("Styx is a separate Windows program that runs in the tray, outside the\n"
+                               + "game. Charon tells it about every disconnect and lobby error; when a\n"
+                               + "client closes, Styx says why in a Windows notification and, if it is\n"
+                               + "switched on for that reason below, starts the client again and Charon\n"
+                               + "logs the character back in.\n\n"
+                               + "How the client is started (XIVLauncher, or a script of your own) is set\n"
+                               + "in Styx. While Styx runs with its 5006 switch on for this character,\n"
+                               + "Charon's own 5006 relaunch above stands aside so the client is never\n"
+                               + "started twice.");
+
+        var styx = _autoLogin.Styx;
+        ImGui.TextColored(styx.StyxRunning ? CharonTheme.StatusGreen : CharonTheme.TextDisabled,
+            styx.StyxRunning ? "Styx is running on this PC" : "Styx is not running on this PC");
+
+        var id = _autoLogin.RelaunchContentId;
+        if (id == 0)
+        {
+            ImGui.TextColored(CharonTheme.TextDisabled, "Log a character in to set what Styx does for it.");
+            return;
+        }
+
+        var settings = styx.SettingsFor(id);
+        var changed = settings;
+        ImGui.TextColored(CharonTheme.TextDim, "Start this character's client again when it closes because of:");
+        ImGui.Indent();
+        changed = StyxToggle("error 5006 (lobby connection failed)", changed, s => s.On5006, (s, v) => s with { On5006 = v });
+        changed = StyxToggle("maintenance (error 1015) — tries again until it ends", changed, s => s.OnMaintenance, (s, v) => s with { OnMaintenance = v });
+        changed = StyxToggle("a crash", changed, s => s.OnCrash, (s, v) => s with { OnCrash = v });
+        changed = StyxToggle("a disconnect the game closed on", changed, s => s.OnDisconnect, (s, v) => s with { OnDisconnect = v });
+        changed = StyxToggle("an expired login session", changed, s => s.OnSessionExpired, (s, v) => s with { OnSessionExpired = v });
+        ImGui.Unindent();
+        if (changed != settings)
+            styx.Save(changed);
+
+        if (styx.Problem.Length > 0)
+            DrawStatusLine(styx.Problem, CharonTheme.StatusYellow);
+    }
+
+    private static Charon.Features.Styx.StyxSettings StyxToggle(string label, Charon.Features.Styx.StyxSettings settings,
+        Func<Charon.Features.Styx.StyxSettings, bool> get,
+        Func<Charon.Features.Styx.StyxSettings, bool, Charon.Features.Styx.StyxSettings> set)
+    {
+        var value = get(settings);
+        return ImGui.Checkbox($"{label}##styx", ref value) ? set(settings, value) : settings;
     }
 
     // --- Auto Pillion ---
@@ -1602,7 +1659,7 @@ public sealed class MainWindow : Window
             foreach (var entry in _groupInvites.InviteLog)
             {
                 ImGui.TextColored(entry.Success ? CharonTheme.TextDisabled : CharonTheme.StatusRed,
-                    $"{entry.TimeUtc:HH:mm:ss}  {ScrambleIn(entry.Detail)}");
+                    $"{entry.TimeUtc.ToLocalTime():HH:mm:ss}  {ScrambleIn(entry.Detail)}");
             }
         }
     }
@@ -2726,12 +2783,42 @@ public sealed class MainWindow : Window
         var total = _consumables.TotalValue();
 
         ImGui.TextColored(CharonTheme.TextSecondary, ConsumablePolicy.Summarize(rows, total));
+        var headroom = _consumables.Headroom();
         CharonTheme.HelpMarker("Items whose only purpose is to be consumed, and which cannot be sold\n"
                                + "or traded — so using one loses nothing. Today that is the MGP\n"
                                + "card family (voucher, bronze, gold, platinum), which credit the\n"
                                + "Gold Saucer directly.\n\n"
                                + "The list is an allowlist of verified item actions, not \"anything\n"
                                + "untradable\" - that is what stops it drinking your potions.");
+
+        if (rows.Any(r => r.ActionKind == ConsumableKinds.InstantMgp))
+        {
+            var (mgp, cap) = _consumables.Currency(ConsumableKinds.MgpItemId);
+            DrawStatusLine(cap > 1
+                ? $"MGP: {mgp:N0} / {cap:N0} — room for {Math.Max(0, cap - mgp):N0} more"
+                : $"MGP: {mgp:N0} — the cap could not be read, so nothing will be claimed");
+        }
+
+        if (_consumables.Claiming)
+        {
+            if (ImGui.Button("Stop claiming", new Vector2(150, 26)))
+                _consumables.StopClaiming();
+        }
+        else
+        {
+            var claimable = rows.Any(r => ConsumablePolicy.Fits(r, headroom));
+            if (!claimable)
+                ImGui.BeginDisabled();
+            if (ImGui.Button("Claim all", new Vector2(150, 26)))
+                _consumables.ClaimAll();
+            if (!claimable)
+                ImGui.EndDisabled();
+        }
+        CharonTheme.HelpMarker("Uses every item on the list, one every 1.5s, biggest first, and stops\n"
+                               + "before the balance would pass its cap (MGP: 9,999,999). A card worth\n"
+                               + "more than the room left is skipped, so smaller ones can still top it\n"
+                               + "up. Waits while you are in combat or busy, and stops when nothing\n"
+                               + "left fits.");
 
         var auto = _config.UseConsumablesEnabled;
         if (ImGui.Checkbox("Use them automatically", ref auto))
@@ -2750,7 +2837,7 @@ public sealed class MainWindow : Window
         {
             ImGui.TableSetupColumn("Item", ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("Held", ImGuiTableColumnFlags.WidthFixed, 60f);
-            ImGui.TableSetupColumn("##action", ImGuiTableColumnFlags.WidthFixed, 64f);
+            ImGui.TableSetupColumn("##action", ImGuiTableColumnFlags.WidthFixed, 90f);
             ImGui.TableHeadersRow();
 
             foreach (var row in rows)
@@ -2763,8 +2850,15 @@ public sealed class MainWindow : Window
                 ImGui.TableNextColumn();
                 ImGui.TextColored(CharonTheme.TextSecondary, row.Quantity.ToString());
                 ImGui.TableNextColumn();
-                if (ImGui.SmallButton($"Use##use{row.Container}_{row.Slot}"))
-                    _consumables.TryUse(row);
+                if (ConsumablePolicy.Fits(row, headroom))
+                {
+                    if (ImGui.SmallButton($"Use##use{row.Container}_{row.Slot}"))
+                        _consumables.TryUse(row);
+                }
+                else
+                {
+                    ImGui.TextColored(CharonTheme.TextDisabled, "over cap");
+                }
             }
 
             ImGui.EndTable();
@@ -3414,8 +3508,8 @@ public sealed class MainWindow : Window
                 u.ClosePopups = popups;
                 _save();
             }
-            CharonTheme.HelpMarker("Closes the Play Guide, the recommendations list and the Active Help window\n"
-                                   + "as they appear, so they never sit over a character nobody is watching.\n"
+            CharonTheme.HelpMarker("Closes the Play Guide, the recommendations list, the Active Help window and\n"
+                                   + "'Achievements approaching completion' as they appear, so they never sit over a character nobody is watching.\n"
                                    + "It closes them whoever opened them, so leave it off on a character you\n"
                                    + "play. The game can also be told not to show them at login (Character\n"
                                    + "Configuration).\n\nKept per character.");
@@ -3686,6 +3780,49 @@ public sealed class MainWindow : Window
                                + "Stands down while XASlave's No UI Fade is on in this client.");
         if (noFade)
             DrawStatusLine(_uiFade.Status, CharonTheme.TextDim);
+
+        var hideNotices = _config.HideLoginNoticesEnabled;
+        if (ImGui.Checkbox("Hide the login announcements in chat##hidenotices", ref hideNotices))
+        {
+            _config.HideLoginNoticesEnabled = hideNotices;
+            _save();
+        }
+        CharonTheme.HelpMarker("Keeps the server's login announcements out of chat: 'Welcome to FINAL\n"
+                               + "FANTASY XIV!', 'Welcome to <your world>!', the seasonal and Moogle Treasure\n"
+                               + "Trove event notices, and the phishing reminder.\n\n"
+                               + "They are recognised by their exact wording (English client), and a message\n"
+                               + "is only hidden when every line of it is one of them.");
+
+        var hideAds = _config.HideGoldSellerAdsEnabled;
+        if (ImGui.Checkbox("Hide gold-seller adverts in chat##hideads", ref hideAds))
+        {
+            _config.HideGoldSellerAdsEnabled = hideAds;
+            _save();
+        }
+        CharonTheme.HelpMarker("Keeps gil-selling (RMT) adverts out of Say, Shout, Yell and Tells. Only\n"
+                               + "strangers' messages are looked at - never yours, your party's, your\n"
+                               + "alliance's or a fleet toon's.\n\n"
+                               + "An advert is a known seller's site name (also when disguised as\n"
+                               + "'0KAYG0LD,C0M' or in wide letters), or gil, real money (usd, $, % off) and a\n"
+                               + "website all in one message. A crafter's 'cheap, pay in gil, DM on Discord'\n"
+                               + "and a Eureka tracker link are left alone.\n\n"
+                               + "Everything hidden is listed below, so a wrongly hidden message can be seen.\n\n"
+                               + "Both stand down while XASlave's Clean Chat is on in this client.");
+        if (hideNotices || hideAds)
+        {
+            DrawStatusLine(_chatCleaner.Status, CharonTheme.TextDim);
+            var recent = _chatCleaner.Recent;
+            if (recent.Count > 0 && ImGui.TreeNode($"Recently hidden ({recent.Count})##chathidden"))
+            {
+                foreach (var (at, kind, sender, text) in recent)
+                {
+                    var who = kind == ChatFilterKind.GoldSellerAd ? $"advert from {Display(sender)}" : "login announcement";
+                    ImGui.TextWrapped($"{at:HH:mm} {who}: {text}");
+                }
+
+                ImGui.TreePop();
+            }
+        }
 
         var dock = _config.EdgeDockEnabled;
         if (ImGui.Checkbox("Edge tabs##dock", ref dock))
@@ -5186,11 +5323,15 @@ public sealed class MainWindow : Window
         DrawStatusLine($"Log quiet: {_logQuiet.Status}");
         DrawStatusLine($"Auto Busy: {ScrambleIn(_autoBusy.Status)} · fleet Busy: {(_autoBusy.FleetBusy.Count == 0 ? "none heard" : ScrambleIn(string.Join(", ", _autoBusy.FleetBusy)))}");
         DrawStatusLine($"No UI fade: {_uiFade.Status}");
+        DrawStatusLine($"Chat filter: {_chatCleaner.Status}");
         DrawStatusLine($"Bag tidy: {_bagTidy.Status}");
         DrawStatusLine($"Refuse trades: {ScrambleIn(_tradeRefuser.Status)}");
         DrawStatusLine($"Title movie: {_titleMovie.Status}");
         DrawStatusLine($"Auto login: {ScrambleIn(_autoLogin.Status)}");
         DrawStatusLine($"Relaunch: {ScrambleIn(_autoLogin.RelaunchStatus)}");
+        var styxBridge = _autoLogin.Styx;
+        DrawStatusLine($"Styx: {(styxBridge.StyxRunning ? "running" : "not running")} · last event {styxBridge.LastEvent}"
+                       + (styxBridge.Problem.Length > 0 ? $" · {styxBridge.Problem}" : string.Empty));
         DrawStatusLine($"Loot: {_lootStatus()}");
         DrawStatusLine($"Leveling: {_levelingStatus()}");
         // Reading the line IS the refresh — the reader is lazy and nothing else polls it here.

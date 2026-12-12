@@ -17,6 +17,7 @@ using Charon.Features.AutoPillion;
 using Charon.Features.GrandCompany;
 using Charon.Features.Fleet;
 using Charon.Features.Follow;
+using Charon.Features.Gear;
 using Charon.Features.GroupManagement;
 using Charon.Features.HealWatch;
 using Charon.Features.Loot;
@@ -30,7 +31,7 @@ namespace Charon;
 
 public sealed class CharonPlugin : IDalamudPlugin
 {
-    public const string PluginVersion = "0.1.78";
+    public const string PluginVersion = "0.1.79";
     private const string CommandName = "/charon";
 
     /// <summary>
@@ -105,6 +106,7 @@ public sealed class CharonPlugin : IDalamudPlugin
     private readonly AutoBusyService _autoBusy;
     private readonly PluginLogQuieter _logQuiet;
     private readonly UiFadeSuppressor _uiFade;
+    private readonly ChatCleaner _chatCleaner;
     private readonly PillionRidersWindow _pillionRidersWindow;
     private readonly DeepDungeonMapWindow _ddMapWindow;
     private readonly AetherpoolShare _aetherpool;
@@ -410,7 +412,9 @@ public sealed class CharonPlugin : IDalamudPlugin
         _groupInvites = new InviteManager(
             toon =>
             {
-                var inInstance = PartyInviteHelper.InInstanceArea() || _condition[ConditionFlag.BoundByDuty];
+                var here = FindPlayerByName(toon.CharacterName) is { } pc && pc.HomeWorld.RowId == toon.WorldId;
+                var inInstance = InviteRoute.UseInInstanceCall(_condition[ConditionFlag.BoundByDuty],
+                    PartyInviteHelper.InInstanceArea(), here);
                 var ok = PartyInviteHelper.TryInvite(toon.CharacterName, toon.ContentId, toon.WorldId, inInstance,
                     out var detail);
                 return (ok, detail);
@@ -605,7 +609,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _perf = new PerfRecorder(gameConfig, condition, clientState, _frameWatch, () => _botRender.InCombat,
             () => _botRender.Applied, System.IO.Path.Combine(pluginInterface.ConfigDirectory.FullName, "perf"), log);
         _botRender.Override = () => _perf.OverrideChoice;
-        _windowDock = new WindowDockService(_config, () => _jobLevels.LocalContentId, _frameWatch, log);
+        _windowDock = new WindowDockService(_config, () => _jobLevels.LocalContentId, _frameWatch, _botRender, SaveConfig, log);
         _moreClients = new MoreClients(() => _config.MoreClientsEnabled, log);
         var xaSlave = new XaSlaveSettings(pluginInterface);
         _xaSlave = xaSlave;
@@ -623,6 +627,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _logQuiet = new PluginLogQuieter(pluginInterface, _config, xaSlave, log);
         _uiFade = new UiFadeSuppressor(addonLifecycle, gameGui, () => _config.NoUiFadeEnabled,
             () => xaSlave.IsOn("NoUiFadeEnabled"), log);
+        _chatCleaner = new ChatCleaner(chatGui, dataManager, _config, IsTrustedToon, xaSlave, log);
         _autoBusy = new AutoBusyService(_config, SaveConfig, () => _jobLevels.LocalContentId,
             () => _objectTable.LocalPlayer?.Name.TextValue ?? string.Empty, IsTrustedToon, _relay, xaSlave, chatGui,
             condition, objectTable, log);
@@ -665,6 +670,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _runs = new AutomationRuns(
         [
             new(BagTidyService.RunName, () => _bagTidy.Busy, _bagTidy.Stop),
+            new("claim consumables", () => _consumables.Claiming, () => _consumables.StopClaiming("stopped after this use")),
             new("FC chest", () => _fcChest.Busy, _fcChest.StopAfterCurrentMove),
             new("retainer fetch", () => _retainerContents.Busy, _retainerContents.StopAfterCurrentMove),
             new("ventures", () => _ventureRunner.Armed, _ventureRunner.StopAfterCurrentRetainer),
@@ -693,7 +699,7 @@ public sealed class CharonPlugin : IDalamudPlugin
             () => _followFleetStatus,
             () => _dutyPop.Status,
             () => _trade.PartnerName.Length > 0 ? $"{_trade.Status} (partner: {_trade.PartnerName})" : _trade.Status,
-            () => $"{_gear.Status} · IPC: {_gearIpc.Status}",
+            () => $"{_gear.Status} · scoring: {GearScoringText(_gear.Scoring)} · IPC: {_gearIpc.Status}",
             () => $"{_dutyExitStatus} · lead: {_promoteStatus}",
             DescribeAccount,
             () => $"{_collection.Status} · auto: {_collection.AutoStatus}",
@@ -767,6 +773,7 @@ public sealed class CharonPlugin : IDalamudPlugin
             _autoBusy,
             _logQuiet,
             _uiFade,
+            _chatCleaner,
             OpenDalamudLog);
         _mainWindow.IsOpen = _config.MainWindowVisible && !_config.MainWindowMinimized;
         _windowSystem.AddWindow(_mainWindow);
@@ -980,7 +987,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _relay.OnMessage -= OnRelayMessage;
         _commend.Dispose();
         _autoLogin.Dispose();
-        _windowDock.Dispose(); // puts the window back where it was
+        _windowDock.Dispose(); // leaves a docked window in place while the dock is on, else puts it back
         _windowTitle.Dispose(); // puts the game's own title back
         _pingDtr.Dispose(); // stops the ping thread, takes the entry off the server info bar
         _fieldInstance.Dispose(); // unhooks the zone packet, takes the entry off the server info bar
@@ -988,6 +995,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _bagTidy.Dispose();
         _autoBusy.Dispose(); // leaves Charon's Busy on (remembered per character); unhooks the log-message event
         _logQuiet.Dispose(); // puts back every plugin log level it raised
+        _chatCleaner.Dispose();
         _uiFade.Dispose(); // puts the fade windows' alpha back
         _bagSearch.Dispose(); // undims the bag slots
         _msqProgress.Dispose(); // puts the plain quest name back in the scenario guide
@@ -2838,6 +2846,15 @@ public sealed class CharonPlugin : IDalamudPlugin
     }
 
     /// <summary>Before party invites go out: Auto Busy lifts Busy where it would refuse them (see AutoBusyService).</summary>
+    /// <summary>Which stat weights the gear equipper is using for this job (Debug line).</summary>
+    private static string GearScoringText(JobFamily? family) => family switch
+    {
+        JobFamily.Crafter => "crafter (CP > Craftsmanship > Control)",
+        JobFamily.Gatherer => "gatherer (Gathering, GP > Perception)",
+        JobFamily.Combat => "combat",
+        _ => "not read yet",
+    };
+
     private TimeSpan PrepareInvites(IReadOnlyList<string> names) => _autoBusy.PrepareInvites(names);
 
     /// <summary>Trust gate shared by the trade mirror: LAN roster (+ manual whitelist per config).</summary>

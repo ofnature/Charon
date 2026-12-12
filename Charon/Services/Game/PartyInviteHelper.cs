@@ -15,8 +15,10 @@ namespace Charon.Services.Game;
 /// INSIDE AN INSTANCE (Eureka, a duty) that call does nothing: seven invites "sent" in Eureka Anemos
 /// on 2026-11-16 and not one arrived, while invites by hand from the same spot did. The game has a
 /// second call for that case, <c>InviteToPartyInInstanceByContentId</c>, which names the target by
-/// content id alone. It is used whenever the client says it is in an instance area or bound by a
-/// duty; if the game turns it down the ordinary call is still tried, and the detail says which went.
+/// content id alone - within our own instance, so it is only used for a target who is here
+/// (<see cref="Charon.Features.GroupManagement.InviteRoute"/>; a housing ward is an instance area too, and
+/// in-instance invites from one to toons in another zone never arrived). If the game turns it down the
+/// ordinary call is still tried, and the detail says which went.
 /// </summary>
 public static unsafe class PartyInviteHelper
 {

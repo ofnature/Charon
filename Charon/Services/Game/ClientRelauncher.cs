@@ -80,12 +80,38 @@ public sealed class ClientRelauncher : IDisposable
         return null;
     }
 
+    /// <summary>
+    /// The PC-wide marker of the last "all Worlds are under maintenance" answer. It is outside every
+    /// launcher folder on purpose: the clients on a PC each run from their own folder, and the one that
+    /// got 5006 has to see what the OTHERS were told.
+    /// </summary>
+    public static string MaintenancePath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Charon", "lobby-maintenance.txt");
+
+    /// <summary>Records that the game told this client all Worlds are under maintenance. Called from the
+    /// lobby error hook, before the game closes.</summary>
+    public void NoteMaintenance(DateTime seenUtc)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(MaintenancePath)!);
+            File.WriteAllText(MaintenancePath, RelaunchPolicy.MaintenanceMark(seenUtc));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.Warning(ex, "Relaunch: could not record the maintenance error for the other clients");
+        }
+    }
+
+    /// <summary>When a client on this PC was last told all Worlds are under maintenance; null if never.</summary>
+    public static DateTime? MaintenanceSeenUtc() => RelaunchPolicy.ReadMaintenanceMark(ReadFile(MaintenancePath));
+
     /// <summary>The run of failures is over (logged in, or a person took over): the next one starts from try 1.</summary>
     public void Clear() => Delete(_startedPath);
 
     /// <summary>Leaves the ticket and starts the helper. Called from the lobby error hook: the game
     /// closes milliseconds after it returns, so this must be finished by then.</summary>
-    public bool Start(RelaunchTicket ticket)
+    public bool Start(RelaunchTicket ticket, DateTime errorUtc)
     {
         try
         {
@@ -102,7 +128,8 @@ public sealed class ClientRelauncher : IDisposable
 
             var argument = RelaunchPolicy.RoamingArgument(_roaming, DefaultRoaming);
             using var helper = Process.Start(RelaunchPolicy.HelperStart(
-                RelaunchPolicy.HelperScript(Environment.ProcessId, ticket, _pendingPath, _startedPath, launcher, argument)));
+                RelaunchPolicy.HelperScript(Environment.ProcessId, ticket, _pendingPath, _startedPath, launcher, argument,
+                    MaintenancePath, errorUtc)));
             if (helper == null)
                 throw new InvalidOperationException("the helper process did not start");
 

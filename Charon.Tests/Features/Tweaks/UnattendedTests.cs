@@ -14,6 +14,7 @@ public class UnattendedTests
         Assert.DoesNotContain(HelpPopups.Notice, HelpPopups.ToClose(false));
         Assert.Contains(HelpPopups.Notice, HelpPopups.ToClose(true));
         Assert.Contains("PlayGuide", HelpPopups.ToClose(false));
+        Assert.Contains("AchievementInfo", HelpPopups.ToClose(false)); // achievements approaching completion
     }
 
     [Fact]

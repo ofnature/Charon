@@ -89,4 +89,34 @@ public sealed class ConsumablePolicyTests
     {
         Assert.Equal("nothing to use in the bags", ConsumablePolicy.Summarize([], 0));
     }
+    private static System.Collections.Generic.Dictionary<uint, long> Room(long mgpRoom) =>
+        new() { [ConsumableKinds.MgpItemId] = mgpRoom };
+
+    [Fact]
+    public void UnderCap_TheBiggestCardThatFitsIsNext()
+    {
+        var bags = new[] { Item(), Item(id: 10131, name: "MGP Voucher", value: 100, qty: 5) };
+        Assert.Equal(16784u, ConsumablePolicy.NextUnderCap(bags, new System.Collections.Generic.HashSet<uint>(), Room(1_000_000))!.ItemId);
+    }
+
+    [Fact]
+    public void NearTheCap_ABigCardIsSkipped_SoSmallerOnesCanTopItUp()
+    {
+        var bags = new[] { Item(), Item(id: 10131, name: "MGP Voucher", value: 100, qty: 5) };
+        Assert.Equal(10131u, ConsumablePolicy.NextUnderCap(bags, new System.Collections.Generic.HashSet<uint>(), Room(49_999))!.ItemId);
+    }
+
+    [Fact]
+    public void AtTheCap_NothingIsUsed()
+    {
+        var bags = new[] { Item(), Item(id: 10131, name: "MGP Voucher", value: 100) };
+        Assert.Null(ConsumablePolicy.NextUnderCap(bags, new System.Collections.Generic.HashSet<uint>(), Room(99)));
+    }
+
+    [Fact]
+    public void ExactlyTheRoomLeft_StillFits()
+    {
+        Assert.True(ConsumablePolicy.Fits(Item(), Room(50_000)));
+        Assert.False(ConsumablePolicy.Fits(Item(), Room(49_999)));
+    }
 }

@@ -49,6 +49,24 @@ public static class ConsumablePolicy
     public static ConsumableItem? Next(IEnumerable<ConsumableItem> bagItems, IReadOnlySet<uint> skip) =>
         Usable(bagItems).FirstOrDefault(i => !skip.Contains(i.ItemId));
 
+    /// <summary>
+    /// The next stack to use without passing a currency's cap, or null. <paramref name="headroom"/> is
+    /// how much more each currency can hold (cap minus held), by currency item id; a kind with no
+    /// currency, or a currency with no entry, is not capped. A card worth more than the room left is
+    /// passed over, so a smaller card can still top the balance up (biggest first: platinum, gold,
+    /// bronze, then the 100-point vouchers).
+    /// </summary>
+    public static ConsumableItem? NextUnderCap(IEnumerable<ConsumableItem> bagItems, IReadOnlySet<uint> skip,
+        IReadOnlyDictionary<uint, long> headroom) =>
+        Usable(bagItems).FirstOrDefault(i => !skip.Contains(i.ItemId) && Fits(i, headroom));
+
+    /// <summary>Using one more of this item keeps its currency at or under the cap.</summary>
+    public static bool Fits(ConsumableItem item, IReadOnlyDictionary<uint, long> headroom)
+    {
+        var currency = ConsumableKinds.GrantedCurrency(item.ActionKind);
+        return currency == 0 || !headroom.TryGetValue(currency, out var room) || item.Value <= room;
+    }
+
     /// <summary>What a full run would be worth, summed over every usable stack.</summary>
     public static long TotalValue(IEnumerable<ConsumableItem> bagItems) =>
         Usable(bagItems).Sum(i => (long)i.Value * i.Quantity);

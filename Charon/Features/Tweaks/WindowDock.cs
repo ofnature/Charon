@@ -184,6 +184,47 @@ public static class WindowDock
         return others.Any(o => o.ProcessId < processId && mine.Contains(o.Bounds.Centre.X, o.Bounds.Centre.Y));
     }
 
+    /// <summary>
+    /// Where a window already is, when it sits exactly in the main region or a slot (a few pixels of
+    /// slack); null otherwise. After a plugin reload the window is left where the dock put it, and
+    /// this lets the new session carry on from there instead of moving it again. A maximised window is
+    /// never a match (its frame hangs 8px off every edge of the screen).
+    /// </summary>
+    public static (DockPlace Place, int Slot)? Where(DockLayout layout, Box window)
+    {
+        if (Matches(layout.Main, window))
+            return (DockPlace.Main, 0);
+        for (var i = 0; i < layout.Slots.Count; i++)
+            if (Matches(layout.Slots[i], window))
+                return (DockPlace.Dock, i);
+        return null;
+    }
+
+    private const int Slack = 2;
+
+    private static bool Matches(Box a, Box b) =>
+        Math.Abs(a.Left - b.Left) <= Slack && Math.Abs(a.Top - b.Top) <= Slack
+        && Math.Abs(a.Width - b.Width) <= Slack && Math.Abs(a.Height - b.Height) <= Slack;
+
+    /// <summary>How long a swap into the main region waits after the render profile last changed the
+    /// game's picture (3D resolution, upscaler).</summary>
+    public static readonly TimeSpan RenderSettle = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>The longest a swap into the main region ever waits for the render profile.</summary>
+    public static readonly TimeSpan RenderWaitLimit = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// A swap into the main region waits while the render profile is still turning the picture back
+    /// up, and for <see cref="RenderSettle"/> after its last change, so the window is not resized in
+    /// the same frames as the upscaler switch. Never longer than <see cref="RenderWaitLimit"/>.
+    /// </summary>
+    /// <param name="renderTurnedDown">The render profile still holds the picture down.</param>
+    /// <param name="sinceRenderChange">Time since it last changed the picture; null if never.</param>
+    /// <param name="waited">How long this swap has already waited.</param>
+    public static bool HoldSwapIn(bool renderTurnedDown, TimeSpan? sinceRenderChange, TimeSpan waited) =>
+        waited < RenderWaitLimit
+        && (renderTurnedDown || sinceRenderChange is { } since && since < RenderSettle);
+
     /// <summary>What this client's window should do now.</summary>
     /// <param name="focused">This client's window has the keyboard focus.</param>
     /// <param name="mainTakenByOther">Another client's window sits in the main region.</param>

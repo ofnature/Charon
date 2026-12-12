@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
@@ -39,9 +40,17 @@ public sealed unsafe class ConsumableUser
     private readonly IPluginLog _log;
 
     private readonly HashSet<uint> _refused = new();
+
+    /// <summary>Uses in a row that did not shrink the stack, per item; three and it is skipped.</summary>
+    private readonly Dictionary<uint, int> _misses = new();
+    private const int MissesBeforeSkipping = 3;
     private List<ConsumableItem>? _cache;
     private DateTime _cacheUtc = DateTime.MinValue;
     private DateTime _lastUseUtc = DateTime.MinValue;
+
+    /// <summary>"Claim all" is running: one use per pace until nothing usable fits under its cap.</summary>
+    private bool _claiming;
+    private int _claimedThisRun;
 
     /// <summary>The stack we last used from, and how many it held — the delivery check.</summary>
     private uint _pendingItemId;
@@ -71,12 +80,64 @@ public sealed unsafe class ConsumableUser
 
     public long TotalValue() => ConsumablePolicy.TotalValue(GetUsable());
 
+    /// <summary>A "Claim all" run is under way.</summary>
+    public bool Claiming => _claiming;
+
+    /// <summary>Starts using every usable item in turn, stopping before any currency would pass its cap.</summary>
+    public void ClaimAll()
+    {
+        _claiming = true;
+        _claimedThisRun = 0;
+        Status = "claiming — starting";
+        _log.Info("Consumables: claim all started");
+    }
+
+    /// <summary>Stops a "Claim all" run; a use already sent is still checked for delivery.</summary>
+    public void StopClaiming(string why = "stopped")
+    {
+        if (!_claiming)
+            return;
+        _claiming = false;
+        Status = $"{why} — claimed {_claimedThisRun}";
+        _log.Info($"Consumables: claim all {why} after {_claimedThisRun}");
+    }
+
+    /// <summary>How much a currency holds and its cap (the Item sheet's stack size for that
+    /// currency — 9,999,999 for MGP); cap 0 when it cannot be read.</summary>
+    public (long Held, long Cap) Currency(uint itemId)
+    {
+        var inventory = InventoryManager.Instance();
+        long held = inventory == null ? 0 : inventory->GetInventoryItemCount(itemId);
+        var cap = _dataManager.GetExcelSheet<Item>() is { } sheet && sheet.TryGetRow(itemId, out var row)
+            ? (long)row.StackSize
+            : 0;
+        return (held, cap);
+    }
+
+    /// <summary>Room left under each currency's cap, for the kinds in the bags. A cap that cannot be read
+    /// counts as no room — nothing is claimed blind.</summary>
+    public Dictionary<uint, long> Headroom()
+    {
+        var room = new Dictionary<uint, long>();
+        foreach (var item in GetUsable())
+        {
+            var currency = ConsumableKinds.GrantedCurrency(item.ActionKind);
+            if (currency == 0 || room.ContainsKey(currency))
+                continue;
+            var (held, cap) = Currency(currency);
+            room[currency] = cap > 1 ? Math.Max(0, cap - held) : 0;
+        }
+
+        return room;
+    }
+
     public void Invalidate() => _cache = null;
 
     /// <summary>Clears the session's refusals, so a Refresh really does retry everything.</summary>
     public void ResetRefusals()
     {
         _refused.Clear();
+        _misses.Clear();
         Invalidate();
     }
 
@@ -88,7 +149,7 @@ public sealed unsafe class ConsumableUser
     {
         ConfirmDelivery();
 
-        if (!_autoEnabled())
+        if (!_autoEnabled() && !_claiming)
         {
             Status = GetUsable().Count == 0 ? "idle — nothing to use" : $"off — {Summary()}";
             return;
@@ -106,20 +167,31 @@ public sealed unsafe class ConsumableUser
             return;
         }
 
-        if (nowUtc - _lastUseUtc < UsePacing)
+        if (nowUtc - _lastUseUtc < UsePacing || _pendingItemId != 0)
             return;
 
-        var next = ConsumablePolicy.Next(GetUsable(), _refused);
+        var usable = GetUsable();
+        var next = ConsumablePolicy.NextUnderCap(usable, _refused, Headroom());
         if (next == null)
         {
-            Status = _refused.Count > 0
-                ? $"idle — nothing left ({_refused.Count} refused this session)"
-                : "idle — nothing to use";
+            var capped = usable.Any(i => !_refused.Contains(i.ItemId));
+            if (_claiming)
+                StopClaiming(capped ? "done — the rest would pass the cap" : "done");
+            else
+                Status = capped
+                    ? "idle — the rest would pass the cap"
+                    : _refused.Count > 0
+                        ? $"idle — nothing left ({_refused.Count} refused this session)"
+                        : "idle — nothing to use";
             return;
         }
 
         _lastUseUtc = nowUtc;
-        TryUse(next);
+        if (TryUse(next) && _claiming)
+        {
+            _claimedThisRun++;
+            Status = $"claiming — used {next.Name} ({_claimedThisRun} so far)";
+        }
     }
 
     /// <summary>Uses one stack. The per-item button and the automatic path share this.</summary>
@@ -140,22 +212,21 @@ public sealed unsafe class ConsumableUser
                 return false;
             }
 
-            // Remember what the stack held so the next pass can tell whether anything happened.
+            // Remember what the bags held so the next pass can tell whether anything happened. The
+            // call's answer is NOT the verdict: it answered false for MGP cards (2026-12-12, every
+            // call), so only the bags decide.
             _pendingItemId = item.ItemId;
-            _pendingQuantity = item.Quantity;
+            _pendingQuantity = HeldInBags(item.ItemId);
+            _lastUseUtc = DateTime.UtcNow;
 
+            var gameStatus = manager->GetActionStatus(ActionType.Item, item.ItemId);
             var accepted = manager->UseAction(ActionType.Item, item.ItemId, 0, 65535);
             Invalidate();
 
-            Status = accepted ? $"used {item.Name}" : $"the game refused {item.Name}";
-            if (!accepted)
-            {
-                _refused.Add(item.ItemId);
-                _pendingItemId = 0;
-            }
-
-            _log.Info("Consumables: UseAction(Item, {0}) -> {1}", item.ItemId, accepted);
-            return accepted;
+            Status = $"used {item.Name} — checking it left the bags";
+            _log.Info("Consumables: UseAction(Item, {0}) -> {1} (game status beforehand {2}, held {3})",
+                item.ItemId, accepted, gameStatus, _pendingQuantity);
+            return true;
         }
         catch (Exception ex)
         {
@@ -174,20 +245,39 @@ public sealed unsafe class ConsumableUser
         if (_pendingItemId == 0 || DateTime.UtcNow - _lastUseUtc < UsePacing)
             return;
 
-        var held = 0;
-        foreach (var item in ReadBags())
-        {
-            if (item.ItemId == _pendingItemId)
-                held += item.Quantity;
-        }
-
+        var held = HeldInBags(_pendingItemId);
         if (held >= _pendingQuantity)
         {
-            _refused.Add(_pendingItemId);
-            _log.Info("Consumables: {0} did not leave the bags — skipping it this session", _pendingItemId);
+            if (_claiming)
+                _claimedThisRun = Math.Max(0, _claimedThisRun - 1);
+            var misses = _misses[_pendingItemId] = _misses.GetValueOrDefault(_pendingItemId) + 1;
+            if (misses >= MissesBeforeSkipping)
+            {
+                _refused.Add(_pendingItemId);
+                _log.Info("Consumables: {0} did not leave the bags {1} times in a row — skipping it this session",
+                    _pendingItemId, misses);
+            }
+            else
+            {
+                _log.Info("Consumables: {0} did not leave the bags (still {1}) — will try again", _pendingItemId, held);
+            }
+        }
+        else
+        {
+            _misses.Remove(_pendingItemId);
+            _log.Info("Consumables: {0} delivered — {1} -> {2} in the bags", _pendingItemId, _pendingQuantity, held);
         }
 
         _pendingItemId = 0;
+    }
+
+    private int HeldInBags(uint itemId)
+    {
+        var held = 0;
+        foreach (var item in ReadBags())
+            if (item.ItemId == itemId)
+                held += item.Quantity;
+        return held;
     }
 
     private string Summary() => ConsumablePolicy.Summarize(GetUsable(), TotalValue());

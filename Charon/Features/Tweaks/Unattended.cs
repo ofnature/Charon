@@ -9,11 +9,14 @@ namespace Charon.Features.Tweaks;
 /// behind the game's own "show at login / on area change" options (UiConfig <c>PlayGuideLoginDisp</c>,
 /// <c>RecommendLoginDisp</c> and their AreaChange twins), <c>HowTo</c> is the Active Help window, and
 /// <c>HowToNotice</c> the small notice that announces a new one - optional, since it covers nothing.
+/// <c>AchievementInfo</c> is "Achievements approaching completion" (UiConfig <c>AchievementAppealLoginDisp</c>);
+/// its layout file holds that window's own text, Addon rows 3371-3373 (checked with Lumina, 2026-12-09, after
+/// the user saw it left open at login).
 /// The idea is XASlave's Hide Unnecessary Popups (AGPL: behaviour only).
 /// </summary>
 public static class HelpPopups
 {
-    public static readonly string[] Windows = ["PlayGuide", "RecommendList", "HowTo"];
+    public static readonly string[] Windows = ["PlayGuide", "RecommendList", "HowTo", "AchievementInfo"];
     public const string Notice = "HowToNotice";
 
     public static IReadOnlyList<string> ToClose(bool includeNotice) =>

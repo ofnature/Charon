@@ -570,24 +570,9 @@ public sealed unsafe class RetainerGearService : IDisposable
         if (level == null || baseParams == null || !baseParams.TryGetRow(param, out var share))
             return 0;
 
-        var allowance = param == GatheringParam ? level.Value.Gathering : level.Value.Perception;
-        var percent = slot switch
-        {
-            GearSlot.MainHand => twoHanded ? share.TwoHandWeaponPercent : share.OneHandWeaponPercent,
-            GearSlot.OffHand => share.OffHandPercent,
-            GearSlot.Head => share.HeadPercent,
-            GearSlot.Body => share.ChestPercent,
-            GearSlot.Hands => share.HandsPercent,
-            GearSlot.Legs => share.LegsPercent,
-            GearSlot.Feet => share.FeetPercent,
-            GearSlot.Ears => share.EarringPercent,
-            GearSlot.Neck => share.NecklacePercent,
-            GearSlot.Wrists => share.BraceletPercent,
-            GearSlot.RingRight or GearSlot.RingLeft => share.RingPercent,
-            _ => (ushort)0,
-        };
-
-        return (int)(allowance * (float)percent / 1000f);
+        // Shared with the player's gear (GearManager): rounds half UP — truncating was one short.
+        return StatCap.Cap(GearManager.ItemLevelAllowance(level.Value, param),
+            GearManager.SlotPercent(share, slot, twoHanded));
     }
 
     // --- The equip pass ---

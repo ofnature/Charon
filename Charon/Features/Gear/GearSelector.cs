@@ -38,6 +38,11 @@ public enum GearSlot
 /// so it looks like a perfect fit for a fresh alt with empty slots. The game just refuses the equip,
 /// silently — nothing surfaces except the move not landing.
 ///
+/// <see cref="StatScore"/> is the piece's OWN stats (base + HQ bonus) and <see cref="FullScore"/>
+/// the same with its materia, each stat held to the piece's cap. <see cref="Instance"/> names this
+/// exact copy (id, HQ, melds) so an equip of an HQ or melded copy of the item already worn can be
+/// told apart from nothing happening.
+///
 /// <see cref="FitsJob"/> and <see cref="StatsFitJob"/> are two DIFFERENT gates and both are needed:
 /// the first is whether the game lets this job equip it, the second whether the stats are for this
 /// job at all. Gathering and crafting gear is routinely in the "All Classes" category, so the game
@@ -58,7 +63,9 @@ public sealed record GearItem(
     short SourceSlot = -1,
     bool StatsFitJob = true,
     bool HasJobMainStat = true,
-    bool FitsRace = true);
+    bool FitsRace = true,
+    int FullScore = 0,
+    string Instance = "");
 
 /// <summary>One planned equip: put <paramref name="Item"/> into <paramref name="Slot"/>.</summary>
 public sealed record GearUpgrade(GearSlot Slot, GearItem Item, GearItem? Replacing)
@@ -70,10 +77,12 @@ public sealed record GearUpgrade(GearSlot Slot, GearItem Item, GearItem? Replaci
 /// <summary>
 /// Picks the best available gear per slot for the current job. Pure logic — no Dalamud types.
 ///
-/// Ranking is item level descending, then a job-weighted stat score, then item id (so two boxes
-/// running the same inventory always agree). An EMPTY slot is always an upgrade; so is a same-ilvl
-/// piece whose stats are clearly better for the job (see <see cref="Beats"/>) — without that, a
-/// max-level toon whose gear is all one item level would never see an upgrade again.
+/// Ranking is item level descending, then a job-weighted stat score, then the score with materia,
+/// then item id (so two boxes running the same inventory always agree). An EMPTY slot is always an
+/// upgrade; so is a same-ilvl piece whose stats are clearly better for the job (see
+/// <see cref="Beats"/>) — without that, a max-level toon whose gear is all one item level would
+/// never see an upgrade again. Crafters and gatherers are ranked by the same rules with their own
+/// stat weights (<see cref="GearScoring"/>).
 ///
 /// The executor equips ONE upgrade per pass and re-plans afterwards, so this returning a whole
 /// list is a preview convenience — nothing downstream replays a stale batch.
@@ -118,8 +127,9 @@ public static class GearSelector
             }
 
             var worn = Worn(equipped, slot);
-            var best = eligible.Where(c => c.Slot == slot).OrderBy(c => c, Ranking).FirstOrDefault();
-            if (best != null && Beats(best, worn))
+            var best = eligible.Where(c => c.Slot == slot && Beats(c, worn))
+                .OrderBy(c => c, Ranking).FirstOrDefault();
+            if (best != null)
                 upgrades.Add(new GearUpgrade(slot, best, worn));
         }
 
@@ -156,8 +166,8 @@ public static class GearSelector
         foreach (var slot in targets)
         {
             var worn = Worn(equipped, slot);
-            var best = pool.FirstOrDefault(c => !wornUnique.Contains(c.ItemId));
-            if (best == null || !Beats(best, worn))
+            var best = pool.FirstOrDefault(c => !wornUnique.Contains(c.ItemId) && Beats(c, worn));
+            if (best == null)
                 continue;
 
             upgrades.Add(new GearUpgrade(slot, best, worn));
@@ -175,22 +185,24 @@ public static class GearSelector
     }
 
     /// <summary>
-    /// How much better a same-ilvl piece's stats must be to justify a swap (5%). Without a margin,
-    /// two near-identical pieces would each look like an upgrade over the other and the executor
-    /// would swap them back and forth every pass.
+    /// How far apart two same-ilvl pieces' OWN stats must be before they alone decide (5%). Inside
+    /// that band the pieces are as good as each other, and their materia decides instead.
     /// </summary>
     private const double StatUpgradeMargin = 0.05;
 
     /// <summary>
-    /// Empty slot = always an upgrade. Higher item level = always an upgrade. At the SAME item
-    /// level, a clearly better stat spread for this job counts too — that is what keeps the feature
-    /// alive at max level, where every candidate is the same ilvl and nothing would otherwise ever
-    /// qualify.
+    /// Item level first, then the piece's own stats, then its melds (the user's order, 2026-12-09:
+    /// "the item level would determine your stats and then the melds just push it a little bit
+    /// further" — and an HQ copy is the same item level with better stats).
     ///
-    /// A LOWER item level never wins, however good the stats: ilvl gates duty entry, so trading it
-    /// away for substats is a downgrade with real consequences.
+    /// Empty slot = always an upgrade. Higher item level = always; LOWER never, however good the
+    /// stats or melds: ilvl gates duty entry. At the SAME item level, own stats (base + HQ bonus)
+    /// that are clearly better (over 5%) win and clearly worse lose; inside that band the total
+    /// with materia must be strictly higher — so a melded piece is not traded for a bare one with
+    /// a few more base points, an HQ copy beats an NQ one when neither is melded, and two pieces
+    /// that score the same stay put. Scores are fixed per copy, so nothing can bounce back.
     /// </summary>
-    private static bool Beats(GearItem candidate, GearItem? worn)
+    internal static bool Beats(GearItem candidate, GearItem? worn)
     {
         if (worn == null)
             return true;
@@ -198,15 +210,21 @@ public static class GearSelector
         if (candidate.ItemLevel != worn.ItemLevel)
             return candidate.ItemLevel > worn.ItemLevel;
 
-        return candidate.StatScore > worn.StatScore * (1 + StatUpgradeMargin);
+        if (candidate.StatScore > worn.StatScore * (1 + StatUpgradeMargin))
+            return true;
+        if (worn.StatScore > candidate.StatScore * (1 + StatUpgradeMargin))
+            return false;
+
+        return candidate.FullScore > worn.FullScore;
     }
 
     private static GearItem? Worn(IReadOnlyDictionary<GearSlot, GearItem?> equipped, GearSlot slot) =>
         equipped.TryGetValue(slot, out var item) ? item : null;
 
     /// <summary>
-    /// Main stat FIRST, then ilvl, then job-weighted stats, then item id — total and deterministic
-    /// across boxes.
+    /// Main stat FIRST, then ilvl, then job-weighted own stats, then the same with materia, then item
+    /// id — total and deterministic across boxes. Only candidates that already beat the worn piece
+    /// are ranked (see <see cref="Beats"/>).
     ///
     /// Gear carrying the wrong main stat ranks below everything else regardless of item level. A lot
     /// of accessories are "All Classes" with a specific main stat (Augmented Shire Conservator's
@@ -226,6 +244,10 @@ public static class GearSelector
             return byIlvl;
 
         var byStats = b.StatScore.CompareTo(a.StatScore);
-        return byStats != 0 ? byStats : a.ItemId.CompareTo(b.ItemId);
+        if (byStats != 0)
+            return byStats;
+
+        var byMelds = b.FullScore.CompareTo(a.FullScore);
+        return byMelds != 0 ? byMelds : a.ItemId.CompareTo(b.ItemId);
     });
 }

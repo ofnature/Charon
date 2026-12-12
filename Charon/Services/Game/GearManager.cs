@@ -141,7 +141,13 @@ public sealed unsafe class GearManager
     }
 
     /// <summary>A submitted move: verified by re-reading the destination (equip) or source (the rest).</summary>
-    private sealed record PendingMove(uint ItemId, string Name, GearSlot Slot, MoveKind Kind, int SrcContainer, short SrcSlot);
+    /// <summary>
+    /// <paramref name="Instance"/> is the exact copy being equipped (id + HQ + melds). Equipping an
+    /// HQ or melded copy of the item already worn leaves the same item id in the slot either way,
+    /// so an id check would call a move that never landed a success.
+    /// </summary>
+    private sealed record PendingMove(uint ItemId, string Name, GearSlot Slot, MoveKind Kind, int SrcContainer, short SrcSlot,
+        string Instance = "");
 
     public GearManager(
         IClientState clientState,
@@ -334,12 +340,13 @@ public sealed unsafe class GearManager
             var blocker =
                 canEquip ? string.Empty
                 : !candidate.FitsJob ? "not for this job"
-                : !candidate.StatsFitJob ? "not combat gear for this job"
+                : !candidate.StatsFitJob ? "its stats are not for this job"
                 : !candidate.FitsRace ? "race-locked gear"
                 : $"needs level {candidate.EquipLevel} (this job is {local.Level})";
 
-            var wornId = ReadSlotItemId(InventoryType.EquippedItems, (short)(int)candidate.Slot);
-            var worn = wornId == 0 ? null : BuildItem(wornId, jobId, candidate.Slot, -1, -1, race, sex);
+            var wornSlot = SlotPointer(InventoryType.EquippedItems, (short)(int)candidate.Slot);
+            var worn = wornSlot == null ? null
+                : BuildItem(wornSlot->ItemId, jobId, candidate.Slot, -1, -1, race, sex, wornSlot);
             var wornIlvl = worn?.ItemLevel ?? 0;
 
             // Same upgrade test the equipper uses: empty slot always, higher ilvl always.
@@ -538,7 +545,7 @@ public sealed unsafe class GearManager
                 InventoryType.EquippedItems, (ushort)(int)upgrade.Slot, true);
 
             _inFlight = new PendingMove(upgrade.Item.ItemId, upgrade.Item.Name, upgrade.Slot,
-                MoveKind.Equip, (int)armoury, upgrade.Item.SourceSlot);
+                MoveKind.Equip, (int)armoury, upgrade.Item.SourceSlot, upgrade.Item.Instance);
             _inFlightDeadlineUtc = DateTime.UtcNow + StepTimeout;
             Status = $"equipping {upgrade.Item.Name} ({upgrade.Slot})";
         }
@@ -621,7 +628,9 @@ public sealed unsafe class GearManager
     {
         var move = _inFlight!;
         var landed = move.Kind == MoveKind.Equip
-            ? ReadSlotItemId(InventoryType.EquippedItems, (short)(int)move.Slot) == move.ItemId
+            ? move.Instance.Length > 0
+                ? ReadSlotInstance(InventoryType.EquippedItems, (short)(int)move.Slot) == move.Instance
+                : ReadSlotItemId(InventoryType.EquippedItems, (short)(int)move.Slot) == move.ItemId
             : ReadSlotItemId((InventoryType)move.SrcContainer, move.SrcSlot) != move.ItemId;
 
         if (!landed && nowUtc < _inFlightDeadlineUtc)
@@ -747,8 +756,8 @@ public sealed unsafe class GearManager
 
         foreach (GearSlot slot in Enum.GetValues<GearSlot>())
         {
-            var itemId = ReadSlotItemId(InventoryType.EquippedItems, (short)(int)slot);
-            equipped[slot] = itemId == 0 ? null : BuildItem(itemId, jobId, slot, -1, -1, race, sex);
+            var worn = SlotPointer(InventoryType.EquippedItems, (short)(int)slot);
+            equipped[slot] = worn == null ? null : BuildItem(worn->ItemId, jobId, slot, -1, -1, race, sex, worn);
         }
 
         return equipped;
@@ -776,7 +785,7 @@ public sealed unsafe class GearManager
                     if (slot == null || slot->ItemId == 0)
                         continue;
 
-                    var item = BuildItem(slot->ItemId, jobId, null, (int)container, (short)i, race, sex);
+                    var item = BuildItem(slot->ItemId, jobId, null, (int)container, (short)i, race, sex, slot);
                     if (item != null)
                         items.Add(item);
                 }
@@ -878,6 +887,40 @@ public sealed unsafe class GearManager
         }
     }
 
+    /// <summary>The item in a slot, or null when the slot is empty or unreadable.</summary>
+    private static InventoryItem* SlotPointer(InventoryType container, short slot)
+    {
+        try
+        {
+            var inventory = InventoryManager.Instance()->GetInventoryContainer(container);
+            if (inventory == null || !inventory->IsLoaded || slot < 0 || slot >= inventory->Size)
+                return null;
+
+            var item = inventory->GetInventorySlot(slot);
+            return item == null || item->ItemId == 0 ? null : item;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string ReadSlotInstance(InventoryType container, short slot)
+    {
+        var item = SlotPointer(container, slot);
+        return item == null ? string.Empty : InstanceKey(item);
+    }
+
+    /// <summary>This exact copy: item id, HQ, and each meld (materia row + grade) in socket order.</summary>
+    private static string InstanceKey(InventoryItem* item)
+    {
+        var hq = (item->Flags & InventoryItem.ItemFlags.HighQuality) != 0;
+        var key = new System.Text.StringBuilder().Append(item->ItemId).Append(hq ? "HQ" : "NQ");
+        for (byte i = 0; i < item->GetMateriaCount(); i++)
+            key.Append('/').Append(item->GetMateriaId(i)).Append(':').Append(item->GetMateriaGrade(i));
+        return key.ToString();
+    }
+
     private int FindFreeSlot(IReadOnlyList<InventoryType> candidates, out InventoryType type)
     {
         foreach (var candidate in candidates)
@@ -914,9 +957,13 @@ public sealed unsafe class GearManager
     /// Sheet row → the pure model. <paramref name="forcedSlot"/> pins equipped items to the slot
     /// they are actually worn in (a ring's sheet row cannot say which hand).
     /// Returns null for anything that is not equippable gear for this job's slots.
+    ///
+    /// <paramref name="instance"/> is the copy in a container, when there is one: its HQ flag and
+    /// melds go into the scores. Null (a loot drop nobody owns yet) scores as an unmelded NQ copy.
     /// </summary>
     private GearItem? BuildItem(
-        uint itemId, uint jobId, GearSlot? forcedSlot, int container, short sourceSlot, byte race, byte sex)
+        uint itemId, uint jobId, GearSlot? forcedSlot, int container, short sourceSlot, byte race, byte sex,
+        InventoryItem* instance = null)
     {
         try
         {
@@ -928,6 +975,10 @@ public sealed unsafe class GearManager
             if (slot == null)
                 return null;
 
+            var job = Profile(jobId);
+            var hq = instance != null && (instance->Flags & InventoryItem.ItemFlags.HighQuality) != 0;
+            var (own, full) = ReadStats(row, slot.Value, hq, instance);
+
             return new GearItem(
                 itemId,
                 row.Name.ExtractText(),
@@ -937,12 +988,14 @@ public sealed unsafe class GearManager
                 FitsJob(row.ClassJobCategory.RowId, jobId),
                 row.IsUnique,
                 row.EquipSlotCategory.Value.OffHand != 0,
-                StatScore(row, jobId),
+                job == null ? 0 : GearScoring.Score(own, job.Value),
                 container,
                 sourceSlot,
-                StatsFitJob(row, jobId),
+                StatsFitJob(row, job),
                 HasJobMainStat(row, jobId),
-                FitsRace(row, race, sex));
+                FitsRace(row, race, sex),
+                job == null ? 0 : GearScoring.Score(full, job.Value),
+                instance == null ? string.Empty : InstanceKey(instance));
         }
         catch
         {
@@ -1060,37 +1113,18 @@ public sealed unsafe class GearManager
         return proxy;
     }
 
-    // BaseParam row ids (verified against the sheet, not assumed).
-    private const uint ParamStrength = 1;
-    private const uint ParamDexterity = 2;
-    private const uint ParamIntelligence = 4;
-    private const uint ParamMind = 5;
-    private const uint ParamGatheringPoints = 10;  // GP
-    private const uint ParamCraftingPoints = 11;   // CP
-    private const uint ParamCraftsmanship = 70;
-    private const uint ParamControl = 71;
-    private const uint ParamGathering = 72;
-    private const uint ParamPerception = 73;
-    private const uint ParamVitality = 3;
-    private const uint ParamPiety = 6;
-    private const uint ParamTenacity = 19;
-    private const uint ParamDirectHit = 22;
-    private const uint ParamCriticalHit = 27;
-    private const uint ParamDetermination = 44;
-    private const uint ParamSkillSpeed = 45;
-    private const uint ParamSpellSpeed = 46;
+    // BaseParam row ids (verified against the sheet, not assumed) — see GearScoring.
+    private const uint ParamStrength = GearScoring.Strength;
+    private const uint ParamDexterity = GearScoring.Dexterity;
+    private const uint ParamIntelligence = GearScoring.Intelligence;
+    private const uint ParamMind = GearScoring.Mind;
 
     /// <summary>
-    /// "Main Attribute" / "Secondary Attribute": adaptive stats on gear that scales to whatever job
-    /// you are playing (the EXP-bonus earrings use them). They stand in for the job's own main stat
-    /// and a substat — without these, such items score near zero and lose every comparison.
+    /// "Main Attribute": an adaptive stat on gear that scales to whatever job you are playing (the
+    /// EXP-bonus earrings use it, with "Secondary Attribute" 56 beside it). It stands in for the
+    /// job's own main stat — without it such items score near zero and lose every comparison.
     /// </summary>
-    private const uint ParamMainAttribute = 55;
-    private const uint ParamSecondaryAttribute = 56;
-
-    // ClassJob.Role: 1 = tank, 2 = melee DPS, 3 = ranged/caster DPS, 4 = healer (verified).
-    private const byte RoleTank = 1;
-    private const byte RoleHealer = 4;
+    private const uint ParamMainAttribute = GearScoring.MainAttribute;
 
     /// <summary>
     /// Whether this character's race and sex may wear the item. Starting gear is frequently locked
@@ -1162,47 +1196,53 @@ public sealed unsafe class GearManager
     /// game lets the job equip it. Gathering and crafting gear is frequently in the "All Classes"
     /// category (row 1 is true for PLD and MIN alike — verified), so a combat job passes the
     /// category gate on a ring statted for Perception and GP, and its item level then wins the
-    /// ranking outright. That is how a gathering piece gets swapped onto a Paladin.
+    /// ranking outright. That is how a gathering piece got swapped onto a Paladin (0.1.10).
     ///
-    /// The test is the presence of a DoL/DoH-exclusive stat — those never appear on combat gear, so
-    /// it cannot reject a real combat piece. Gatherer and crafter jobs are left alone entirely
-    /// (Charon does not rank their gear), and anything unreadable fails OPEN, keeping today's
-    /// behaviour rather than silently emptying the candidate list.
+    /// The gate now runs both ways (<see cref="GearScoring.StatsFit"/>): a crafter or gatherer
+    /// only takes pieces carrying its own family's stats (or none at all), so a combat ring or a
+    /// gatherer's earring is never put on a crafter. Anything unreadable fails OPEN.
     /// </summary>
-    private bool StatsFitJob(Item row, uint jobId)
+    private static bool StatsFitJob(Item row, JobProfile? job)
+    {
+        if (job == null)
+            return true;
+
+        try
+        {
+            var carried = new List<uint>();
+            for (var i = 0; i < row.BaseParam.Count; i++)
+            {
+                if (row.BaseParamValue[i] != 0 && row.BaseParam[i].RowId != 0)
+                    carried.Add(row.BaseParam[i].RowId);
+            }
+
+            return GearScoring.StatsFit(carried, job.Value.Family);
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    /// <summary>Which weights the last read used (Debug line); null until something was scored.</summary>
+    public JobFamily? Scoring { get; private set; }
+
+    /// <summary>The ClassJob facts scoring needs; null when the sheet cannot be read.</summary>
+    private JobProfile? Profile(uint jobId)
     {
         try
         {
             var jobs = _dataManager.GetExcelSheet<ClassJob>();
             if (jobs == null || !jobs.TryGetRow(jobId, out var job))
-                return true;
+                return null;
 
-            // DoH/DoL jobs have no primary combat stat (verified: PrimaryStat 0, Role 0).
-            if (job.PrimaryStat == 0)
-                return true;
-
-            for (var i = 0; i < row.BaseParam.Count; i++)
-            {
-                if (row.BaseParamValue[i] == 0)
-                    continue;
-
-                switch (row.BaseParam[i].RowId)
-                {
-                    case ParamGathering:
-                    case ParamPerception:
-                    case ParamGatheringPoints:
-                    case ParamCraftsmanship:
-                    case ParamControl:
-                    case ParamCraftingPoints:
-                        return false; // gatherer/crafter gear — not for a combat job
-                }
-            }
-
-            return true;
+            var profile = new JobProfile(GearScoring.FamilyOf(job.ClassJobCategory.RowId), job.PrimaryStat, job.Role);
+            Scoring = profile.Family;
+            return profile;
         }
         catch
         {
-            return true;
+            return null;
         }
     }
 
@@ -1253,57 +1293,128 @@ public sealed unsafe class GearManager
     }
 
     /// <summary>
-    /// How good this piece is for the job. Main stat dominates by an order of magnitude — it always
-    /// does in practice — with the offensive substats next and the role-specific ones (tenacity for
-    /// tanks, piety for healers) only counted where they mean anything. A stat the job cannot use
-    /// scores ZERO, which is what keeps caster gear off a tank at equal item level.
-    ///
-    /// Deliberately unopinionated: no per-job speed breakpoints or tier tables. This ranks gear for
-    /// leveling alts and casual cap play, not for optimizing a specific rotation. Materia is not
-    /// counted (these are the item's base values).
-    ///
-    /// Only ever compares pieces at the SAME item level — see <see cref="GearSelector"/>.
+    /// A piece's stats two ways: its OWN (sheet base + the HQ bonus when this copy is HQ) and FULL
+    /// (own + melded materia, each melded stat held to the piece's cap — ECommons' GetStat, MIT,
+    /// the same reading the retainer gear optimiser uses). Weighting is <see cref="GearScoring"/>'s.
     /// </summary>
-    private int StatScore(Item row, uint jobId)
+    private (Dictionary<uint, int> Own, Dictionary<uint, int> Full) ReadStats(
+        Item row, GearSlot slot, bool hq, InventoryItem* instance)
     {
+        var own = new Dictionary<uint, int>();
         try
         {
-            var jobs = _dataManager.GetExcelSheet<ClassJob>();
-            if (jobs == null || !jobs.TryGetRow(jobId, out var job))
-                return 0;
-
-            uint primary = job.PrimaryStat;
-            var role = job.Role;
-
-            var score = 0;
             for (var i = 0; i < row.BaseParam.Count; i++)
+                Add(own, row.BaseParam[i].RowId, row.BaseParamValue[i]);
+
+            if (hq)
             {
-                var param = row.BaseParam[i].RowId;
-                var value = (int)row.BaseParamValue[i];
-                if (value == 0)
-                    continue;
-
-                score += param switch
-                {
-                    _ when param == primary => value * 10,
-                    ParamMainAttribute => value * 10,
-                    ParamCriticalHit or ParamDetermination or ParamDirectHit => value * 3,
-                    ParamSecondaryAttribute => value * 3,
-                    ParamTenacity when role == RoleTank => value * 3,
-                    ParamPiety when role == RoleHealer => value * 2,
-                    ParamSkillSpeed or ParamSpellSpeed => value,
-                    ParamVitality => value,
-                    _ => 0, // a stat this job cannot use is worth nothing
-                };
+                for (var i = 0; i < row.BaseParamSpecial.Count; i++)
+                    Add(own, row.BaseParamSpecial[i].RowId, row.BaseParamValueSpecial[i]);
             }
-
-            return score;
         }
         catch
         {
-            return 0;
+            // unreadable row — scores 0, which never wins a comparison
         }
+
+        var full = new Dictionary<uint, int>(own);
+        if (instance == null)
+            return (own, full);
+
+        try
+        {
+            var materiaSheet = _dataManager.GetExcelSheet<Materia>();
+            if (materiaSheet == null)
+                return (own, full);
+
+            var melds = new Dictionary<uint, List<int>>();
+            for (byte i = 0; i < instance->GetMateriaCount(); i++)
+            {
+                var grade = instance->GetMateriaGrade(i);
+                if (!materiaSheet.TryGetRow(instance->GetMateriaId(i), out var materia) || grade >= materia.Value.Count)
+                    continue;
+
+                var param = materia.BaseParam.RowId;
+                if (param == 0)
+                    continue;
+                if (!melds.TryGetValue(param, out var list))
+                    melds[param] = list = [];
+                list.Add(materia.Value[grade]);
+            }
+
+            var twoHanded = slot == GearSlot.MainHand && row.EquipSlotCategory.Value.OffHand == -1;
+            foreach (var (param, values) in melds)
+            {
+                own.TryGetValue(param, out var mine);
+                full[param] = StatCap.Total(mine, 0, false, values, Cap(row, param, slot, twoHanded));
+            }
+        }
+        catch
+        {
+            // melds unreadable — the full score falls back to the piece's own stats
+        }
+
+        return (own, full);
     }
+
+    private static void Add(Dictionary<uint, int> stats, uint param, int value)
+    {
+        if (param == 0 || value == 0)
+            return;
+        stats[param] = stats.TryGetValue(param, out var held) ? held + value : value;
+    }
+
+    /// <summary>
+    /// The most of a melded stat this piece may carry (<see cref="StatCap"/>): the item level's
+    /// allowance times the slot's share. Only stats materia exist for are mapped; anything else is
+    /// 0 = no cap.
+    /// </summary>
+    private int Cap(Item row, uint param, GearSlot slot, bool twoHanded)
+    {
+        var level = row.LevelItem.ValueNullable;
+        var baseParams = _dataManager.GetExcelSheet<BaseParam>();
+        if (level == null || baseParams == null || !baseParams.TryGetRow(param, out var share))
+            return 0;
+
+        var allowance = ItemLevelAllowance(level.Value, param);
+        return StatCap.Cap(allowance, SlotPercent(share, slot, twoHanded));
+    }
+
+    /// <summary>ItemLevel sheet column for a meldable stat (CP … Perception read live with Lumina, 2026-12-09).</summary>
+    internal static int ItemLevelAllowance(ItemLevel level, uint param) => param switch
+    {
+        GearScoring.CriticalHit => level.CriticalHit,
+        GearScoring.Determination => level.Determination,
+        GearScoring.DirectHit => level.DirectHitRate,
+        GearScoring.SkillSpeed => level.SkillSpeed,
+        GearScoring.SpellSpeed => level.SpellSpeed,
+        GearScoring.Tenacity => level.Tenacity,
+        GearScoring.Piety => level.Piety,
+        GearScoring.CraftingPoints => level.CP,
+        GearScoring.GatheringPoints => level.GP,
+        GearScoring.Craftsmanship => level.Craftsmanship,
+        GearScoring.Control => level.Control,
+        GearScoring.Gathering => level.Gathering,
+        GearScoring.Perception => level.Perception,
+        _ => 0,
+    };
+
+    /// <summary>The BaseParam sheet's per-slot share (per-mille) of a stat's item-level allowance.</summary>
+    internal static int SlotPercent(BaseParam share, GearSlot slot, bool twoHanded) => slot switch
+    {
+        GearSlot.MainHand => twoHanded ? share.TwoHandWeaponPercent : share.OneHandWeaponPercent,
+        GearSlot.OffHand => share.OffHandPercent,
+        GearSlot.Head => share.HeadPercent,
+        GearSlot.Body => share.ChestPercent,
+        GearSlot.Hands => share.HandsPercent,
+        GearSlot.Legs => share.LegsPercent,
+        GearSlot.Feet => share.FeetPercent,
+        GearSlot.Ears => share.EarringPercent,
+        GearSlot.Neck => share.NecklacePercent,
+        GearSlot.Wrists => share.BraceletPercent,
+        GearSlot.RingRight or GearSlot.RingLeft => share.RingPercent,
+        _ => 0,
+    };
 
     private string ResolveItemName(uint itemId)
     {

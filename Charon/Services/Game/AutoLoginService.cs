@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Charon.Features.AutoLogin;
+using Charon.Features.Styx;
 using Dalamud.Hooking;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -97,6 +98,11 @@ public sealed unsafe class AutoLoginService : IDisposable
     // whether its login has yet to be started, and when the next one is due once this client closes.
     private readonly ClientRelauncher _relauncher;
     private RelaunchTicket? _relaunchedBy;
+
+    // Styx, the companion app: told about every login and every lobby error, and the one that decides
+    // about relaunching while it runs. _styxLoggedIn is the character whose login was last reported,
+    // cleared on logout so the next login is reported again.
+    private ulong _styxLoggedIn;
     private bool _resumeWaiting;
     private DateTime? _relaunchDueUtc;
 
@@ -116,6 +122,8 @@ public sealed unsafe class AutoLoginService : IDisposable
         _relauncher = new ClientRelauncher(pluginInterface.ConfigDirectory.FullName, log);
         _relaunchedBy = _relauncher.TakeStarted(DateTime.UtcNow);
         _resumeWaiting = _relaunchedBy != null;
+        Styx = new StyxBridge(pluginInterface.ConfigDirectory.FullName, log);
+        Styx.Event(StyxEventKind.Loaded, 0, string.Empty);
 
         try
         {
@@ -133,6 +141,13 @@ public sealed unsafe class AutoLoginService : IDisposable
 
     /// <summary>A run is under way.</summary>
     public bool Running => _policy.Armed;
+
+    /// <summary>The link to Styx, the companion app (events, character list, relaunch settings).</summary>
+    public StyxBridge Styx { get; }
+
+    /// <summary>Styx is running and its 5006 switch is on for this character: then Styx relaunches and
+    /// Charon's own helper stands aside. With the switch off in Styx, Charon's own relaunch still works.</summary>
+    private bool StyxHandles5006 => _lastContentId != 0 && Styx.StyxRunning && Styx.SettingsFor(_lastContentId).On5006;
 
     /// <summary>Every character that has logged in on this PC — what the login window offers.</summary>
     public KnownCharacterStore Characters { get; }
@@ -212,6 +227,8 @@ public sealed unsafe class AutoLoginService : IDisposable
                 return $"relaunched for {ticket.Name} (try {ticket.Attempt} of {RelaunchPolicy.MaxAttempts}) — waiting for the title menu";
             if (_lastContentId == 0)
                 return "no character seen yet this session";
+            if (StyxHandles5006)
+                return $"Styx is running and starts {_lastName} again after 5006, so this one stands aside";
             if (!_config.AutoRelaunchFor(_lastContentId))
                 return $"off for {_lastName}";
             if (!_config.AutoLoginEnabled)
@@ -242,6 +259,7 @@ public sealed unsafe class AutoLoginService : IDisposable
 
     public void Dispose()
     {
+        Styx.Event(StyxEventKind.Unloading, _lastContentId, _lastName);
         _clientState.Logout -= OnLogout;
         _lobbyErrorHook?.Dispose();
         _relauncher.Dispose();
@@ -259,10 +277,18 @@ public sealed unsafe class AutoLoginService : IDisposable
             _lastName = _objectTable.LocalPlayer?.Name.TextValue ?? _lastName;
             Remember(id, nowUtc);
             EndRelaunch();
+            if (_styxLoggedIn != id && _lastName.Length > 0)
+            {
+                _styxLoggedIn = id;
+                Styx.Event(StyxEventKind.LoggedIn, id, _lastName);
+            }
+
+            Styx.Register(id, _lastName, _objectTable.LocalPlayer?.HomeWorld.ValueNullable?.Name.ExtractText() ?? string.Empty, nowUtc);
         }
         else if (!_clientState.IsLoggedIn)
         {
             _remembered = null; // the next login refreshes its entry, and with it "last played"
+            _styxLoggedIn = 0;
         }
 
         _titleShown = !_clientState.IsLoggedIn && Shown("_TitleMenu") != null;
@@ -287,6 +313,7 @@ public sealed unsafe class AutoLoginService : IDisposable
         if (_closeClientUtc is { } closeAt && nowUtc >= closeAt && !_clientState.IsLoggedIn)
         {
             _log.Warning($"Auto login: the game is still open {LobbyCloseGrace.TotalSeconds:0}s after that error — closing the client");
+            Styx.Event(StyxEventKind.Killing, _lastContentId, _lastName, 0, "the game did not close after a lobby error");
             Process.GetCurrentProcess().Kill();
             return;
         }
@@ -363,6 +390,7 @@ public sealed unsafe class AutoLoginService : IDisposable
                 break;
             case LoginAction.GaveUp:
                 EndRelaunch();
+                Styx.Event(StyxEventKind.GaveUp, _lastContentId, _lastName, 0, step.Reason);
                 _lastResult = step.Reason;
                 LastFailure = step.Reason;
                 _log.Warning($"Auto login: {step.Reason}");
@@ -417,6 +445,22 @@ public sealed unsafe class AutoLoginService : IDisposable
             return; // the error came again before the game closed
         if (!_policy.Armed || !_config.AutoRelaunchFor(_lastContentId))
             return;
+        if (StyxHandles5006)
+        {
+            // Styx reads the closing from the event file and starts the client itself. Two
+            // relaunchers starting the same client would log the account in twice.
+            _log.Info("Relaunch: Styx is running and set to start this character again after 5006, so Styx does it");
+            EndRelaunch();
+            return;
+        }
+
+        var nowUtc = DateTime.UtcNow;
+        if (ClientRelauncher.MaintenanceSeenUtc() is { } seen && RelaunchPolicy.MaintenanceAround(seen, nowUtc))
+        {
+            _log.Info($"Relaunch: not starting the client again — another client on this PC was told the Worlds are under maintenance at {seen.ToLocalTime():HH:mm:ss}");
+            EndRelaunch();
+            return;
+        }
 
         var attempt = RelaunchPolicy.NextAttempt(_relaunchedBy, _lastContentId);
         if (RelaunchPolicy.Delay(attempt, Random.Shared.NextDouble()) is not { } delay)
@@ -426,8 +470,8 @@ public sealed unsafe class AutoLoginService : IDisposable
             return;
         }
 
-        var ticket = new RelaunchTicket(_lastContentId, _lastName, attempt, DateTime.UtcNow + delay);
-        if (_relauncher.Start(ticket))
+        var ticket = new RelaunchTicket(_lastContentId, _lastName, attempt, nowUtc + delay);
+        if (_relauncher.Start(ticket, nowUtc))
             _relaunchDueUtc = ticket.DueUtc;
     }
 
@@ -438,8 +482,11 @@ public sealed unsafe class AutoLoginService : IDisposable
         if (_relaunchedBy is not { } ticket)
             return;
 
-        if (!_config.AutoLoginEnabled || _viwiConflict || !_config.AutoRelaunchFor(ticket.ContentId)
-            || !RelaunchPolicy.CanResume(ticket, nowUtc))
+        // Styx's ticket is the player's own setting for this character, made in Styx: it is answered
+        // like a click on the login window, whatever this client's auto-login switches say.
+        var fromStyx = ticket.Source == StyxFiles.TicketSource;
+        if (!RelaunchPolicy.CanResume(ticket, nowUtc)
+            || (!fromStyx && (!_config.AutoLoginEnabled || _viwiConflict || !_config.AutoRelaunchFor(ticket.ContentId))))
         {
             _log.Info("Relaunch: not logging in — it was switched off, or the client took too long to come up");
             EndRelaunch();
@@ -451,7 +498,10 @@ public sealed unsafe class AutoLoginService : IDisposable
         _lastResult = string.Empty;
         LastFailure = string.Empty;
         _policy.Arm(nowUtc);
-        _log.Info($"Relaunch: client is back (try {ticket.Attempt} of {RelaunchPolicy.MaxAttempts}); logging the character in");
+        _manual = fromStyx;
+        _log.Info(fromStyx
+            ? $"Relaunch: Styx started this client (try {ticket.Attempt}); logging {ticket.Name} in"
+            : $"Relaunch: client is back (try {ticket.Attempt} of {RelaunchPolicy.MaxAttempts}); logging the character in");
     }
 
     /// <summary>The run of failures is over; the next error 5006 starts again from try 1.</summary>
@@ -472,6 +522,9 @@ public sealed unsafe class AutoLoginService : IDisposable
 
     private void OnLogout(int type, int code)
     {
+        // Styx hears of every disconnect, whatever this client's own switches say.
+        if (AutoLoginPolicy.IsDisconnect(code))
+            Styx.Event(StyxEventKind.Disconnected, _lastContentId, _lastName, code);
         if (!_config.AutoLoginEnabled || _viwiConflict || !AutoLoginPolicy.IsDisconnect(code))
             return;
 
@@ -755,6 +808,11 @@ public sealed unsafe class AutoLoginService : IDisposable
                 if ((code & 0xFFFF) == AuthErrorCode)
                     _authErrorSeen = true;
 
+                // Recorded whatever this client's settings say: the marker is evidence for the OTHER
+                // clients on this PC, whose 5006 at the same moment is then maintenance too.
+                if (LobbyClose.For(code) is { Relaunch: false })
+                    _relauncher.NoteMaintenance(DateTime.UtcNow);
+
                 var active = code > 0 && _config.AutoLoginEnabled && !_viwiConflict;
                 var keepOpen = active && _config.AutoLoginKeepClientOpen;
                 if (active && LobbyClose.For(code) is { } close)
@@ -767,15 +825,18 @@ public sealed unsafe class AutoLoginService : IDisposable
                         EndRelaunch();
 
                     _lobbyClose = close;
+                    Styx.Event(StyxEventKind.LobbyError, _lastContentId, _lastName, (int)(code & 0xFFFF), StyxEventKind.LobbyClosing);
                     _log.Warning($"Auto login: lobby error {code & 0xFFFF}, not retried — {close.Reason}");
                 }
                 else if (keepOpen)
                 {
                     Marshal.WriteInt64(a3 + 8, HarmlessErrorCode);
+                    Styx.Event(StyxEventKind.LobbyError, _lastContentId, _lastName, (int)(code & 0xFFFF), StyxEventKind.LobbyKeptOpen);
                     _log.Info($"Auto login: lobby error {code & 0xFFFF} — kept the client open");
                 }
                 else if (code > 0)
                 {
+                    Styx.Event(StyxEventKind.LobbyError, _lastContentId, _lastName, (int)(code & 0xFFFF), StyxEventKind.LobbyLeftToGame);
                     _log.Info($"Auto login: lobby error {code & 0xFFFF} — left to the game");
                 }
             }

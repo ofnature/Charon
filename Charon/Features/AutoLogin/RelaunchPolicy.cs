@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -11,7 +12,8 @@ namespace Charon.Features.AutoLogin;
 /// One relaunch: who to log back in, which try this is, and when the launcher is started. It is
 /// written to disk because the client that asks for it is gone by the time it happens.
 /// </summary>
-public sealed record RelaunchTicket(ulong ContentId, string Name, int Attempt, DateTime DueUtc)
+/// <param name="Source">Who wrote it: empty for Charon's own helper, "Styx" for the companion app.</param>
+public sealed record RelaunchTicket(ulong ContentId, string Name, int Attempt, DateTime DueUtc, string Source = "")
 {
     public string ToJson() => JsonSerializer.Serialize(this);
 
@@ -23,7 +25,7 @@ public sealed record RelaunchTicket(ulong ContentId, string Name, int Attempt, D
         try
         {
             var ticket = JsonSerializer.Deserialize<RelaunchTicket>(json);
-            return ticket is { ContentId: not 0, Attempt: > 0 } ? ticket with { Name = ticket.Name ?? string.Empty } : null;
+            return ticket is { ContentId: not 0, Attempt: > 0 } ? ticket with { Name = ticket.Name ?? string.Empty, Source = ticket.Source ?? string.Empty } : null;
         }
         catch (JsonException)
         {
@@ -65,6 +67,29 @@ public static class RelaunchPolicy
     public static bool CanResume(RelaunchTicket ticket, DateTime nowUtc) =>
         nowUtc >= ticket.DueUtc && nowUtc - ticket.DueUtc <= ResumeWindow;
 
+    /// <summary>
+    /// How close to this client's error 5006 a maintenance error (1015) on ANOTHER client of the same
+    /// PC must be to count as the same event. Seen 2026-12-07 22:02: maintenance disconnected all four
+    /// clients; three got 1015 and Korha got 5006 0.3s BEFORE them, so the relaunch started the
+    /// launcher in the middle of maintenance. The lobby gives either answer during maintenance.
+    /// </summary>
+    public static readonly TimeSpan SameMoment = TimeSpan.FromSeconds(60);
+
+    /// <summary>What a client writes to the PC-wide marker when the game tells it all Worlds are under maintenance.</summary>
+    public static string MaintenanceMark(DateTime seenUtc) => seenUtc.Ticks.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>The time in the marker; null for a missing or unreadable one.</summary>
+    public static DateTime? ReadMaintenanceMark(string? text) =>
+        long.TryParse(text?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
+        && ticks > 0 && ticks <= DateTime.MaxValue.Ticks
+            ? new DateTime(ticks, DateTimeKind.Utc)
+            : null;
+
+    /// <summary>Whether a client on this PC was told "maintenance" from <see cref="SameMoment"/> before
+    /// the error onwards - then the 5006 was maintenance too, and starting the client again cannot help.</summary>
+    public static bool MaintenanceAround(DateTime? seenUtc, DateTime errorUtc) =>
+        seenUtc is { } seen && seen >= errorUtc - SameMoment;
+
     /// <summary>Whether XIVLauncher's "Log in automatically" is on. It saves the value as text
     /// ("true"); a plain true is read too. Null when the file cannot be understood.</summary>
     public static bool? LauncherLogsIn(string? launcherConfigJson)
@@ -100,7 +125,9 @@ public static class RelaunchPolicy
 
     /// <summary>
     /// What the helper runs (Windows PowerShell): wait for the game to be gone, wait for the time,
-    /// claim the ticket by renaming it, start the launcher. The rename is both the claim and the
+    /// give up if another client on this PC has been told "maintenance" since just before the error
+    /// (the marker at <paramref name="maintenancePath"/>, <see cref="MaintenanceAround"/>), claim the
+    /// ticket by renaming it, start the launcher. The rename is both the claim and the
     /// check — a client started by hand meanwhile has deleted the ticket, so there is nothing to
     /// rename and nothing is started.
     ///
@@ -108,8 +135,9 @@ public static class RelaunchPolicy
     /// the helper inherits: DOTNET_ROOT points at Dalamud's own runtime and is not the launcher's.
     /// </summary>
     public static string HelperScript(int gameProcessId, RelaunchTicket ticket, string pendingPath, string startedPath,
-        string launcherPath, string roamingArgument)
+        string launcherPath, string roamingArgument, string maintenancePath, DateTime errorUtc)
     {
+        var cutoff = (errorUtc - SameMoment).Ticks.ToString(CultureInfo.InvariantCulture);
         var start = $"Start-Process -FilePath {Quote(launcherPath)} -WorkingDirectory {Quote(Path.GetDirectoryName(launcherPath) ?? string.Empty)}";
         if (roamingArgument.Length > 0)
             start += $" -ArgumentList {Quote(roamingArgument)}";
@@ -129,6 +157,12 @@ public static class RelaunchPolicy
         Line("  exit 1");
         Line("}");
         Line("while ([DateTime]::UtcNow -lt $due) { Start-Sleep -Seconds 1 }");
+        Line($"$mark = Get-Content -LiteralPath {Quote(maintenancePath)} -Raw -ErrorAction SilentlyContinue");
+        Line($"if ($mark -and $mark.Trim() -match '^[0-9]{{1,18}}$' -and [long]$mark.Trim() -ge {cutoff}L) {{");
+        Line("  Write-Host 'Another client on this PC was told the Worlds are under maintenance; not starting the client.'");
+        Line($"  Remove-Item -LiteralPath {Quote(pendingPath)} -ErrorAction SilentlyContinue");
+        Line("  exit 3");
+        Line("}");
         Line($"try {{ Move-Item -LiteralPath {Quote(pendingPath)} -Destination {Quote(startedPath)} -Force }} catch {{ exit 2 }}");
         Line("Remove-Item Env:DOTNET_ROOT, Env:DALAMUD_*, Env:__COMPAT_LAYER, Env:IS_FFXIV_LAUNCH_FROM_STEAM -ErrorAction SilentlyContinue");
         Line(start);

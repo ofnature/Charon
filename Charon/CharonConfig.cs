@@ -137,6 +137,12 @@ public sealed class CharonConfig : IPluginConfiguration
     /// <summary>Keep the game's full-screen black / white / event fades from being drawn.</summary>
     public bool NoUiFadeEnabled { get; set; }
 
+    /// <summary>Hide the server's login announcements (welcome, events, phishing reminder) from chat.</summary>
+    public bool HideLoginNoticesEnabled { get; set; }
+
+    /// <summary>Hide strangers' gold-seller adverts from Say / Shout / Yell / Tell.</summary>
+    public bool HideGoldSellerAdsEnabled { get; set; }
+
     /// <summary>Hold the title screen's idle timer at zero so the intro movie never covers the menu.</summary>
     public bool TitleMovieOff { get; set; } = true;
 
@@ -573,6 +579,25 @@ public sealed class CharonConfig : IPluginConfiguration
     /// <summary>How many small slots the window dock has down the right of the screen. One layout per
     /// PC, since every client on it shares the one screen.</summary>
     public int WindowDockSlots { get; set; } = 3;
+
+    /// <summary>Where a character's window was before the dock first moved it (Windows'
+    /// WINDOWPLACEMENT), per character. Kept on disk so a plugin reload can leave a docked window where
+    /// it is and still put it back properly when the dock is turned off later.</summary>
+    public sealed class DockOriginal
+    {
+        public int Flags { get; set; }
+        public int ShowCmd { get; set; }
+        public int MinX { get; set; }
+        public int MinY { get; set; }
+        public int MaxX { get; set; }
+        public int MaxY { get; set; }
+        public int Left { get; set; }
+        public int Top { get; set; }
+        public int Right { get; set; }
+        public int Bottom { get; set; }
+    }
+
+    public Dictionary<ulong, DockOriginal> WindowDockOriginal { get; set; } = new();
 
     /// <summary>Give up this client's game lock so more than two clients can run. NOT per character:
     /// it has to happen before anyone logs in, when there is no character to ask about.</summary>

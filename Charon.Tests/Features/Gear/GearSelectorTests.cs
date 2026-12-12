@@ -8,8 +8,9 @@ public sealed class GearSelectorTests
 
     private static GearItem Item(
         uint id, GearSlot slot, int ilvl, int equipLevel = 1,
-        bool fitsJob = true, bool unique = false, bool blocksOffHand = false, int stats = 0) =>
-        new(id, $"item {id}", slot, ilvl, equipLevel, fitsJob, unique, blocksOffHand, stats, Container: 1000, SourceSlot: 0);
+        bool fitsJob = true, bool unique = false, bool blocksOffHand = false, int stats = 0, int? full = null) =>
+        new(id, $"item {id}", slot, ilvl, equipLevel, fitsJob, unique, blocksOffHand, stats, Container: 1000, SourceSlot: 0,
+            FullScore: full ?? stats);
 
     private static Dictionary<GearSlot, GearItem?> Equipped(params GearItem[] worn) =>
         worn.ToDictionary(w => w.Slot, w => (GearItem?)w);
@@ -64,15 +65,85 @@ public sealed class GearSelectorTests
     }
 
     [Fact]
-    public void SameIlvl_MarginallyBetterStats_IsNotWorthASwap()
+    public void SameIlvl_MarginallyBetterStats_DoNotOutweighTheWornPiecesMelds()
     {
-        // Inside the 5% margin — swapping here would just churn.
+        // Inside the 5% band the pieces' own stats are as good as each other, so the melds decide:
+        // a bare piece with three more base points does not replace a melded one.
         var upgrades = GearSelector.Plan(
-            Equipped(Item(1, GearSlot.Head, 730, stats: 100)),
+            Equipped(Item(1, GearSlot.Head, 730, stats: 100, full: 160)),
             [Item(2, GearSlot.Head, 730, stats: 103)],
             JobLevel);
 
         Assert.Empty(upgrades);
+    }
+
+    [Fact]
+    public void SameIlvl_MarginallyBetterStats_WinWhenNeitherIsMelded()
+    {
+        var upgrade = Assert.Single(GearSelector.Plan(
+            Equipped(Item(1, GearSlot.Head, 730, stats: 100)),
+            [Item(2, GearSlot.Head, 730, stats: 103)],
+            JobLevel));
+
+        Assert.Equal(2u, upgrade.Item.ItemId);
+    }
+
+    [Fact]
+    public void HqCopy_ReplacesTheNqCopyOfTheSameItem()
+    {
+        // The user's case: same item level, the HQ copy simply has better stats.
+        var nq = Item(7, GearSlot.Body, 750, stats: 1000) with { Instance = "7NQ" };
+        var hq = Item(7, GearSlot.Body, 750, stats: 1080) with { Instance = "7HQ" };
+
+        var upgrade = Assert.Single(GearSelector.Plan(Equipped(nq), [hq], JobLevel));
+        Assert.Equal("7HQ", upgrade.Item.Instance);
+    }
+
+    [Fact]
+    public void ClearlyBetterOwnStats_BeatMelds()
+    {
+        // Item level, then stats, then melds: melds only push a piece a little further, so a
+        // piece clearly better on its own stats wins even against a heavily melded one.
+        var upgrade = Assert.Single(GearSelector.Plan(
+            Equipped(Item(1, GearSlot.Head, 730, stats: 100, full: 400)),
+            [Item(2, GearSlot.Head, 730, stats: 120)],
+            JobLevel));
+
+        Assert.Equal(2u, upgrade.Item.ItemId);
+    }
+
+    [Fact]
+    public void ClearlyWorseOwnStats_LoseHoweverMeldedTheCandidate()
+    {
+        var upgrades = GearSelector.Plan(
+            Equipped(Item(1, GearSlot.Head, 730, stats: 120)),
+            [Item(2, GearSlot.Head, 730, stats: 100, full: 400)],
+            JobLevel);
+
+        Assert.Empty(upgrades);
+    }
+
+    [Fact]
+    public void MeldedCopy_ReplacesABareCopyOfTheSameItem()
+    {
+        var bare = Item(7, GearSlot.Ears, 750, stats: 300) with { Instance = "7HQ" };
+        var melded = Item(7, GearSlot.Ears, 750, stats: 300, full: 345) with { Instance = "7HQ/5:11" };
+
+        var upgrade = Assert.Single(GearSelector.Plan(Equipped(bare), [melded], JobLevel));
+        Assert.Equal("7HQ/5:11", upgrade.Item.Instance);
+    }
+
+    [Fact]
+    public void AHigherRankedCandidateThatCannotBeatTheWornPiece_DoesNotHideOneThatCan()
+    {
+        // Candidate 2 ranks first on own stats but loses to the worn piece's melds; candidate 3
+        // is slightly lower on own stats yet melded past the worn piece, so it must still be found.
+        var upgrade = Assert.Single(GearSelector.Plan(
+            Equipped(Item(1, GearSlot.Head, 730, stats: 100, full: 150)),
+            [Item(2, GearSlot.Head, 730, stats: 104), Item(3, GearSlot.Head, 730, stats: 102, full: 200)],
+            JobLevel));
+
+        Assert.Equal(3u, upgrade.Item.ItemId);
     }
 
     [Fact]

@@ -25,6 +25,12 @@ public static class ConsumableKinds
     /// <summary>Kinds Charon will offer to use. Additions need a verified sample, not a guess.</summary>
     public static readonly IReadOnlySet<uint> Known = new HashSet<uint> { InstantMgp };
 
+    /// <summary>The MGP currency (Item 29) the MGP cards credit.</summary>
+    public const uint MgpItemId = 29;
+
+    /// <summary>The currency item a kind adds to, whose cap a claim must not pass; 0 when none.</summary>
+    public static uint GrantedCurrency(uint actionKind) => actionKind == InstantMgp ? MgpItemId : 0;
+
     /// <summary>Human-readable name for a known kind; empty for anything unrecognised.</summary>
     public static string Describe(uint actionKind) => actionKind switch
     {
