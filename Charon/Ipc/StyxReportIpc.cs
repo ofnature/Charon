@@ -50,10 +50,13 @@ public sealed class StyxReportIpc : IDisposable
     }
 
     private void OnSealBreakerStopped(string reason) =>
-        Report("SealBreaker", $"farm stopped: {reason.TrimEnd('.')}");
+        Report("SealBreaker", FarmStoppedText(reason));
 
     private void OnSealBreakerFcRank(int rank) =>
         Report("SealBreaker", $"the free company reached rank {rank}");
+
+    /// <summary>The line a SealBreaker farm stop becomes (shared with the Debug page's test button).</summary>
+    public static string FarmStoppedText(string reason) => $"farm stopped: {reason.TrimEnd('.')}";
 
     public void Dispose()
     {

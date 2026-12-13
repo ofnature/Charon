@@ -5365,6 +5365,7 @@ public sealed class MainWindow : Window
         var styxBridge = _autoLogin.Styx;
         DrawStatusLine($"Styx: {(styxBridge.StyxRunning ? "running" : "not running")} · last event {styxBridge.LastEvent} · last report {ScrambleIn(styxBridge.LastReport)}"
                        + (styxBridge.Problem.Length > 0 ? $" · {styxBridge.Problem}" : string.Empty));
+        DrawStyxTestButtons(styxBridge);
         DrawStatusLine($"Loot: {_lootStatus()}");
         DrawStatusLine($"Leveling: {_levelingStatus()}");
         // Reading the line IS the refresh — the reader is lazy and nothing else polls it here.
@@ -5421,6 +5422,20 @@ public sealed class MainWindow : Window
     /// Replaces every known character name inside free text (e.g. the boarding status line).
     /// Known names: LAN roster, manual whitelist, and anyone already aliased this session.
     /// </summary>
+    /// <summary>Sends a test report through the same path a real one takes - Charon's own, and one shaped
+    /// like SealBreaker's farm stop - so the Discord relay can be checked without waiting for a run to end.
+    /// The time keeps repeats apart, since the gate refuses the same line within a minute.</summary>
+    private void DrawStyxTestButtons(StyxBridge styx)
+    {
+        var at = DateTime.Now.ToString("HH:mm:ss");
+        if (ImGui.SmallButton("Test report: Charon##styxTestCharon"))
+            styx.Report(_autoLogin.RunContentId, _autoLogin.RunName, "Charon", $"test report from Charon's Debug page ({at})");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Test report: SealBreaker farm stop##styxTestSb"))
+            styx.Report(_autoLogin.RunContentId, _autoLogin.RunName, "SealBreaker",
+                Charon.Ipc.StyxReportIpc.FarmStoppedText($"TEST - Allagan Tomestone of Poetics capped (2,000/2,000) ({at})"));
+    }
+
     private string ScrambleIn(string text)
     {
         if (!_config.ScrambleNames || text.Length == 0)
