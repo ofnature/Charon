@@ -279,6 +279,18 @@ public sealed class CharonConfig : IPluginConfiguration
     /// </summary>
     public float FollowCombatLeash { get; set; } = 15f;
 
+    /// <summary>Show the Camp tab on the screen edge (set and break a camp, pick who stays).</summary>
+    public bool CampTabEnabled { get; set; }
+
+    /// <summary>How far from the camp's anchor each toon's own spot may be (yalms).</summary>
+    public float CampSpread { get; set; } = 3f;
+
+    /// <summary>How far from the anchor a camping toon may go in combat (yalms).</summary>
+    public float CampLeash { get; set; } = 8f;
+
+    /// <summary>The toons asked to stay at this driver's camp (character names).</summary>
+    public List<string> CampMembers { get; set; } = new();
+
     /// <summary>Active follow leader ("" = not following). Persisted so a reload mid-follow resumes.</summary>
     public string FollowLeaderName { get; set; } = string.Empty;
 

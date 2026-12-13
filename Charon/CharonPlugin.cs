@@ -31,7 +31,7 @@ namespace Charon;
 
 public sealed class CharonPlugin : IDalamudPlugin
 {
-    public const string PluginVersion = "0.1.79";
+    public const string PluginVersion = "0.1.80";
     private const string CommandName = "/charon";
 
     /// <summary>
@@ -104,6 +104,7 @@ public sealed class CharonPlugin : IDalamudPlugin
     private readonly TeleportLockFixer _teleportLock;
     private readonly XaSlaveSettings _xaSlave;
     private readonly AutoBusyService _autoBusy;
+    private readonly CampService _camp;
     private readonly PluginLogQuieter _logQuiet;
     private readonly UiFadeSuppressor _uiFade;
     private readonly ChatCleaner _chatCleaner;
@@ -296,6 +297,7 @@ public sealed class CharonPlugin : IDalamudPlugin
     private readonly MsqProgressService _msqProgress;
     private readonly CastBarSlidecast _castBar;
     private readonly AutoLoginService _autoLogin;
+    private readonly StyxReportIpc _styxReportIpc;
 
     /// <summary>The board's last pushed visibility: a user close is a change to RECORD, not to undo.</summary>
     private bool _retainerWindowShown;
@@ -631,6 +633,8 @@ public sealed class CharonPlugin : IDalamudPlugin
         _autoBusy = new AutoBusyService(_config, SaveConfig, () => _jobLevels.LocalContentId,
             () => _objectTable.LocalPlayer?.Name.TextValue ?? string.Empty, IsTrustedToon, _relay, xaSlave, chatGui,
             condition, objectTable, log);
+        _camp = new CampService(_config, objectTable, clientState, condition, pluginInterface, _relay, _nav, _bossAi,
+            IsTrustedToon, () => _mountReader.IsLocalRidingPillion(), chatGui, log);
         _titleMovie = new TitleMovieGuard(() => _config.TitleMovieOff, clientState, xaSlave);
         _bagTidy = new BagTidyService(_config, () => _jobLevels.LocalContentId, clientState, condition, dataManager,
             _qtyMover, () => _runs?.BusyNames() ?? [], xaSlave, chatGui, log);
@@ -690,6 +694,7 @@ public sealed class CharonPlugin : IDalamudPlugin
             new("fleet follow", () => _followManager.Following, StopLocalFollow),
         ]);
         _automationIpc = new AutomationIpc(pluginInterface, _runs, log);
+        _styxReportIpc = new StyxReportIpc(pluginInterface, _autoLogin, log);
 
         _mainWindow = new MainWindow(_config, SaveConfig, _whitelist, _daedalusIpc, _pillionManager, _inviteManager,
             _healWatch, _groupInvites, _fcChest, _gear, _followManager, ReadRawSeatOccupancy, () => _boardingStatus,
@@ -777,6 +782,9 @@ public sealed class CharonPlugin : IDalamudPlugin
             OpenDalamudLog);
         _mainWindow.IsOpen = _config.MainWindowVisible && !_config.MainWindowMinimized;
         _windowSystem.AddWindow(_mainWindow);
+        _mainWindow.DrawCampBody = DrawCampPanel;
+        _mainWindow.CampStatus = () => _camp.Status;
+        _mainWindow.CampLive = () => _camp.Driving || _camp.Camping;
 
         _fcChestWindow = new FcChestWindow(_config, SaveConfig, _fcChest);
         _windowSystem.AddWindow(_fcChestWindow);
@@ -891,6 +899,10 @@ public sealed class CharonPlugin : IDalamudPlugin
                 () => _mainWindow.DrawDocked(),
                 new System.Numerics.Vector2(980f, 640f), // its sidebar and content are stretch children
                 () => SetMainMinimized(false)),
+            // The camp's controls: there whenever its own setting is on and a character is logged in.
+            new EdgeDockWindow.Tab(Charon.Features.Dock.DockTab.Camp,
+                () => _config.CampTabEnabled && _clientState.IsLoggedIn,
+                DrawCampPanel),
             // A shortcut, not a context tab: there on every screen, the title screen included.
             new EdgeDockWindow.Tab(Charon.Features.Dock.DockTab.Plugins,
                 () => _config.PluginsTabEnabled,
@@ -928,6 +940,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         {
             HelpMessage = "Toggle the Charon window (short alias: /cha). "
                           + "/charon follow <name> to follow a toon, /charon follow stop to stop. "
+                          + "/charon camp sets a camp where you stand, /charon camp break ends it. "
                           + "/charon log opens the Dalamud log.",
         });
         _commandManager.AddHandler(CommandAlias, new CommandInfo(OnCommand)
@@ -993,6 +1006,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _fieldInstance.Dispose(); // unhooks the zone packet, takes the entry off the server info bar
         _teleportLock.Dispose(); // unhooks Telepo.Teleport and the log-message event
         _bagTidy.Dispose();
+        _camp.Dispose(); // breaks a camp this toon drives, releases Minerva's stand-near
         _autoBusy.Dispose(); // leaves Charon's Busy on (remembered per character); unhooks the log-message event
         _logQuiet.Dispose(); // puts back every plugin log level it raised
         _chatCleaner.Dispose();
@@ -1021,6 +1035,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _gcRequestsIpc.Dispose();
         _chestIpc.Dispose();
         _automationIpc.Dispose();
+        _styxReportIpc.Dispose();
         _hephaestus.Dispose();
         _dutyPop.Dispose();
         _revivalPrompt.Dispose();
@@ -1106,6 +1121,18 @@ public sealed class CharonPlugin : IDalamudPlugin
         if (trimmed.Equals("unfollow", StringComparison.OrdinalIgnoreCase))
         {
             StopLocalFollow();
+            return;
+        }
+
+        // "/charon camp" sets a camp where this toon stands; "/charon camp break" ends it.
+        if (trimmed.StartsWith("camp", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = trimmed[4..].Trim();
+            if (rest.Equals("break", StringComparison.OrdinalIgnoreCase) || rest.Equals("stop", StringComparison.OrdinalIgnoreCase)
+                || rest.Equals("off", StringComparison.OrdinalIgnoreCase))
+                _camp.BreakCamp("broken by command");
+            else
+                _camp.SetCampHere();
             return;
         }
 
@@ -1599,6 +1626,19 @@ public sealed class CharonPlugin : IDalamudPlugin
     /// <summary>The Deep Dungeon tab's pop-out: the floor window's own body, then the Deep Dungeon page's
     /// switches (the same shared view) folded away under it. With the map switched off the switches are
     /// the whole panel, so they are drawn open — a folded header alone would be a panel with nothing in it.</summary>
+    /// <summary>The Camp tab's panel and the main window's Camp page: one body (<see cref="CampView"/>).</summary>
+    private void DrawCampPanel()
+    {
+        var me = _objectTable.LocalPlayer?.Name.TextValue ?? string.Empty;
+        var fleet = _daedalusIpc.GetLanPartyMembers()
+            .Where(t => t.CharacterName.Length > 0 && !t.CharacterName.Equals(me, StringComparison.OrdinalIgnoreCase))
+            .Select(t => (t.CharacterName, t.IsOnline))
+            .DistinctBy(t => t.CharacterName, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(t => t.IsOnline).ThenBy(t => t.CharacterName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        CampView.Draw(_config, SaveConfig, _camp, fleet, PartyMemberNames(), name => _mainWindow.Display(name));
+    }
+
     private void DrawDeepDungeonTabPanel()
     {
         if (!_config.DeepDungeonMapEnabled)
@@ -1641,6 +1681,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _tradeRefuser.Update(now);
         UpdateFollowTeleport(now);
         PublishOwnTransition(); // before the follower runs: our own jump is news for everyone else
+        _camp.Update(now); // before follow: a camping toon's follow stands down
         UpdateFleetFollow(now);
         UpdateDutyExit(now);
         UpdateAutoSprint(now);
@@ -1741,7 +1782,8 @@ public sealed class CharonPlugin : IDalamudPlugin
         _pillionRidersWindow.IsOpen = _config.PillionRidersWindowEnabled && ReadRawSeatOccupancy().Count > 0 && !docked;
         if (docked)
             _fcChestWindow.IsOpen = false;
-        _edgeDock.IsOpen = (docked || _config.MainWindowMinimized || _config.PluginsTabEnabled) && _edgeDock.AnyTab();
+        _edgeDock.IsOpen = (docked || _config.MainWindowMinimized || _config.PluginsTabEnabled || _config.CampTabEnabled)
+                           && _edgeDock.AnyTab();
         _loginWindow.IsOpen = _config.AutoLoginWindowEnabled && _autoLogin.WindowWanted(now);
         UpdateDomanWindow();
 
@@ -1959,6 +2001,16 @@ public sealed class CharonPlugin : IDalamudPlugin
         if (!_followManager.Following)
         {
             _followFleetStatus = "idle";
+            StopFollowNavIfOurs();
+            return;
+        }
+
+        // At a camp the camp owns this toon's feet; following the driver out to the pull is the very
+        // thing it exists to stop. Follow picks up again when the camp breaks.
+        if (_camp.Camping)
+        {
+            _followFleetStatus = $"paused — staying at {_camp.CampingUnder}'s camp";
+            _followManager.ForgetLeaderPosition(); // resume as a first sighting, never as a "portal jump"
             StopFollowNavIfOurs();
             return;
         }
@@ -3063,6 +3115,8 @@ public sealed class CharonPlugin : IDalamudPlugin
             _aetherpool.OnRelayMessage(json, DateTime.UtcNow);
         else if (channel == RelayClient.BusyChannel)
             _autoBusy.OnRelayMessage(json, DateTime.UtcNow);
+        else if (channel == RelayClient.CampChannel)
+            _camp.OnRelayMessage(json, DateTime.UtcNow);
     }
 
     /// <summary>Fleet channel dispatch: leader designation, or a fleet-wide command.</summary>

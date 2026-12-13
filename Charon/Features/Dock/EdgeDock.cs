@@ -19,6 +19,9 @@ public enum DockTab
     /// <summary>A shortcut to Dalamud's plugin installer. Not a context tab: it is there whenever
     /// its own setting is on.</summary>
     Plugins,
+
+    /// <summary>The camp's controls. Not a context tab: there whenever its own setting is on.</summary>
+    Camp,
 }
 
 /// <summary>
@@ -75,6 +78,7 @@ public static class DockTabs
         DockTab.Route => "Route",
         DockTab.Main => "Charon",
         DockTab.Plugins => "Plugins",
+        DockTab.Camp => "Camp",
         _ => tab.ToString(),
     };
 }

@@ -101,6 +101,18 @@ public sealed class FollowManager
         _closingLeash = false;
     }
 
+    /// <summary>
+    /// Keep following, but forget where the leader was last seen. For a follow that was PAUSED (a camp):
+    /// the last sighting is from before the pause, so the first one after it would read as a portal jump
+    /// or a vanish beside us, and send the follower looking for something to click.
+    /// </summary>
+    public void ForgetLeaderPosition()
+    {
+        _lastLeaderPos = null;
+        PortalHint = null;
+        _closingLeash = false;
+    }
+
     public void Stop()
     {
         LeaderName = string.Empty;

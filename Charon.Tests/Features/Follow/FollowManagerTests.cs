@@ -164,6 +164,30 @@ public sealed class FollowManagerTests
         Assert.True(m.NoteLeaderPosition(new Vector3(500f, 0f, 0f), Origin));     // portal
     }
 
+    [Fact]
+    public void AfterACamp_TheLeaderFarAway_IsAFirstSighting_NotAPortal()
+    {
+        // The leader set the camp beside us, then walked off to pull while follow was paused.
+        var m = Following();
+        Assert.False(m.NoteLeaderPosition(Origin, Origin));
+        m.ForgetLeaderPosition();
+
+        Assert.False(m.NoteLeaderPosition(new Vector3(80f, 0f, 0f), Origin));
+        Assert.Null(m.PortalHint);
+        Assert.True(m.Following);
+    }
+
+    [Fact]
+    public void AfterACamp_TheLeaderOutOfSight_IsNotAVanish()
+    {
+        var m = Following();
+        Assert.False(m.NoteLeaderPosition(Origin, Origin));
+        m.ForgetLeaderPosition();
+
+        Assert.False(m.NoteLeaderPosition(null, Origin));
+        Assert.Null(m.PortalHint);
+    }
+
     // --- Vanishing: a rift across the zone leaves NO jump to measure ---
 
     [Fact]

@@ -50,6 +50,9 @@ public sealed class RelayClient : IDisposable
     /// <summary>Auto Busy: who holds Charon's Busy, and requests to lift it (see <c>BusyRelay</c>).</summary>
     public const string BusyChannel = "charon.busy";
 
+    /// <summary>The camp: the driver's anchor and who stays at it, and each camper reporting in (see <c>CampRelay</c>).</summary>
+    public const string CampChannel = "charon.camp";
+
     private readonly ICallGateSubscriber<string, string, object?> _publish;
     private readonly ICallGateSubscriber<string, string, object?> _message;
     private readonly IPluginLog _log;

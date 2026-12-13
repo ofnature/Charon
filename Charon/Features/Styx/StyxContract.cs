@@ -50,7 +50,8 @@ public sealed record StyxEvent(
     string Name,
     string Kind,
     int Code = 0,
-    string Detail = "")
+    string Detail = "",
+    string Source = "")
 {
     public string ToJsonLine() => JsonSerializer.Serialize(this, StyxJson.Options);
 
@@ -68,6 +69,7 @@ public sealed record StyxEvent(
                     ConfigDir = e.ConfigDir ?? string.Empty,
                     Name = e.Name ?? string.Empty,
                     Detail = e.Detail ?? string.Empty,
+                    Source = e.Source ?? string.Empty,
                 }
                 : null;
         }
@@ -102,6 +104,10 @@ public static class StyxEventKind
 
     /// <summary>Charon is being unloaded: a plugin reload, or the game closing normally.</summary>
     public const string Unloading = "unloading";
+
+    /// <summary>A plugin of the suite reports something worth passing on (a farm finished, say): Detail
+    /// is the sentence, Source the plugin that said it, Name the character it is about.</summary>
+    public const string Report = "report";
 
     public const string LobbyClosing = "closing";
     public const string LobbyKeptOpen = "keptOpen";

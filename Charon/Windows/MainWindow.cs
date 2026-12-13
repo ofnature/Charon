@@ -48,6 +48,7 @@ public sealed class MainWindow : Window
         GroupMgmt,
         FleetLeader,
         Follow,
+        Camp,
         FcChest,
         Gear,
         Collect,
@@ -83,6 +84,15 @@ public sealed class MainWindow : Window
         Action LeaveDuty);
 
     private readonly CharonConfig _config;
+
+    /// <summary>The camp's shared body (<see cref="CampView"/>), set by the plugin once both exist.</summary>
+    public Action? DrawCampBody { get; set; }
+
+    /// <summary>The camp's status for the Debug line and the sidebar dot.</summary>
+    public Func<string>? CampStatus { get; set; }
+
+    /// <summary>A camp is up on this box (driving one, or staying at one).</summary>
+    public Func<bool>? CampLive { get; set; }
     private readonly Action _save;
 
     /// <summary>The retainer plans and the item catalog, shared with the board and the bell overlay.</summary>
@@ -605,6 +615,9 @@ public sealed class MainWindow : Window
         if (SidebarTab.Draw("Follow", FontAwesomeIcon.Route, _section == Section.Follow,
                 _followManager.Following ? "live" : null, CharonTheme.AccentCyan))
             _section = Section.Follow;
+        if (SidebarTab.Draw("Camp", FontAwesomeIcon.Campground, _section == Section.Camp,
+                CampLive?.Invoke() == true ? "live" : null, CharonTheme.AccentCyan))
+            _section = Section.Camp;
         if (SidebarTab.Draw("FC Chest", FontAwesomeIcon.BoxOpen, _section == Section.FcChest))
             _section = Section.FcChest;
         if (SidebarTab.Draw("Gear", FontAwesomeIcon.Tshirt, _section == Section.Gear))
@@ -685,6 +698,7 @@ public sealed class MainWindow : Window
             case Section.GroupMgmt: DrawGroupSection(); break;
             case Section.FleetLeader: DrawFleetLeaderSection(); break;
             case Section.Follow: DrawFollowSection(); break;
+            case Section.Camp: DrawCampSection(); break;
             case Section.FcChest: DrawFcChestSection(); break;
             case Section.Gear: DrawGearSection(); break;
             case Section.Collect: DrawCollectSection(); break;
@@ -1665,6 +1679,24 @@ public sealed class MainWindow : Window
     }
 
     // --- Fleet Follow ---
+
+    private void DrawCampSection()
+    {
+        DrawPageHeader("Camp");
+        ImGui.TextWrapped("Set a camp where you stand and the ticked toons stay there while you pull mobs to them. "
+                          + "Each gets its own spot within the spread, a new one after every fight, and in combat stays "
+                          + "inside the leash circle (Minerva still dodges for it). Set it from the driver; the toons "
+                          + "need nothing switched on of their own.");
+        var tab = _config.CampTabEnabled;
+        if (ImGui.Checkbox("Show the Camp tab on the screen edge##camptab", ref tab))
+        {
+            _config.CampTabEnabled = tab;
+            _save();
+        }
+
+        ImGui.Separator();
+        DrawCampBody?.Invoke();
+    }
 
     private void DrawFollowSection()
     {
@@ -5321,6 +5353,7 @@ public sealed class MainWindow : Window
         DrawStatusLine($"Cast bar: {_castBar.Status}");
         DrawStatusLine($"Log cleaner: {_logCleaner.Status}");
         DrawStatusLine($"Log quiet: {_logQuiet.Status}");
+        DrawStatusLine($"Camp: {ScrambleIn(CampStatus?.Invoke() ?? "not wired")}");
         DrawStatusLine($"Auto Busy: {ScrambleIn(_autoBusy.Status)} · fleet Busy: {(_autoBusy.FleetBusy.Count == 0 ? "none heard" : ScrambleIn(string.Join(", ", _autoBusy.FleetBusy)))}");
         DrawStatusLine($"No UI fade: {_uiFade.Status}");
         DrawStatusLine($"Chat filter: {_chatCleaner.Status}");
@@ -5330,7 +5363,7 @@ public sealed class MainWindow : Window
         DrawStatusLine($"Auto login: {ScrambleIn(_autoLogin.Status)}");
         DrawStatusLine($"Relaunch: {ScrambleIn(_autoLogin.RelaunchStatus)}");
         var styxBridge = _autoLogin.Styx;
-        DrawStatusLine($"Styx: {(styxBridge.StyxRunning ? "running" : "not running")} · last event {styxBridge.LastEvent}"
+        DrawStatusLine($"Styx: {(styxBridge.StyxRunning ? "running" : "not running")} · last event {styxBridge.LastEvent} · last report {ScrambleIn(styxBridge.LastReport)}"
                        + (styxBridge.Problem.Length > 0 ? $" · {styxBridge.Problem}" : string.Empty));
         DrawStatusLine($"Loot: {_lootStatus()}");
         DrawStatusLine($"Leveling: {_levelingStatus()}");

@@ -62,6 +62,9 @@ public sealed class BossAiClient
     /// </summary>
     public bool MovementHandedOver { get; private set; }
 
+    /// <summary>A mechanic is punishing movement this moment (Minerva's shared flag) — never walk.</summary>
+    public bool MustNotMove { get; private set; }
+
     /// <summary>What answered and what it said — surfaced in Debug so this is never guesswork.</summary>
     public string Status { get; private set; } = "no boss AI detected";
 
@@ -77,6 +80,7 @@ public sealed class BossAiClient
             Probe();
         }
 
+        MustNotMove = mustNotMove;
         MovementHandedOver = mustNotMove || _moduleActive;
 
         Status = _provider switch

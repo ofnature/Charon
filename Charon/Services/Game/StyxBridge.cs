@@ -72,9 +72,9 @@ public sealed class StyxBridge
 
     /// <summary>Appends one event. Safe to call from the lobby error hook: one short synchronous append,
     /// finished before the game can close.</summary>
-    public void Event(string kind, ulong contentId, string name, int code = 0, string detail = "")
+    public bool Event(string kind, ulong contentId, string name, int code = 0, string detail = "", string source = "")
     {
-        var e = new StyxEvent(DateTime.UtcNow, _pid, _processStartUtc, _configDir, contentId, name ?? string.Empty, kind, code, detail);
+        var e = new StyxEvent(DateTime.UtcNow, _pid, _processStartUtc, _configDir, contentId, name ?? string.Empty, kind, code, detail, source);
         try
         {
             lock (_writeLock)
@@ -84,11 +84,35 @@ public sealed class StyxBridge
             }
 
             LastEvent = code != 0 ? $"{kind} {code} at {e.Utc.ToLocalTime():HH:mm:ss}" : $"{kind} at {e.Utc.ToLocalTime():HH:mm:ss}";
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Note($"could not write an event: {ex.Message}");
+            return false;
         }
+    }
+
+    private readonly StyxReportGate _reports = new();
+
+    /// <summary>For the Debug line: the last report a plugin handed over, and what became of it.</summary>
+    public string LastReport { get; private set; } = "none yet";
+
+    /// <summary>A plugin's report for Styx to pass on (to Discord, if Styx is set up for it). False when
+    /// it was empty, a repeat, over the limit, or could not be written. Written whether or not Styx is
+    /// running: Styx reads only what is new when it starts, so nothing old is ever sent late.</summary>
+    public bool Report(ulong contentId, string name, string? source, string? text)
+    {
+        var at = DateTime.Now.ToString("HH:mm:ss");
+        if (_reports.Admit(DateTime.UtcNow, source, text) is not { } report)
+        {
+            LastReport = $"{at} refused from {StyxReportGate.Clean(source, StyxReportGate.MaxSourceLength)} (empty, repeated, or over {StyxReportGate.MaxPerWindow} in 10 min)";
+            return false;
+        }
+
+        var written = Event(StyxEventKind.Report, contentId, name, 0, report.Text, report.Source);
+        LastReport = written ? $"{at} {report.Source}: {report.Text}" : $"{at} {report.Source}: could not be written";
+        return written;
     }
 
     /// <summary>Records which character runs from this folder. Written when it first logs in this
