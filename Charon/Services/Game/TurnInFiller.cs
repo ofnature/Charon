@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Charon.Features.Tweaks;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -32,6 +33,7 @@ public sealed unsafe class TurnInFiller
     private readonly HashSet<int> _filledSlots = new();
     private DateTime _lastActionUtc = DateTime.MinValue;
     private bool _pickerPending;
+    private readonly TurnInPause _pause = new();
 
     public TurnInFiller(IGameGui gameGui, Func<bool> enabled, Func<bool> autoConfirm, IPluginLog log)
     {
@@ -43,10 +45,29 @@ public sealed unsafe class TurnInFiller
 
     public string Status { get; private set; } = "idle";
 
+    /// <summary>Another plugin fills the hand-over windows for this long (<see cref="TurnInPause"/>); 0 ends it.</summary>
+    public void Pause(int seconds)
+    {
+        var now = DateTime.UtcNow;
+        var was = _pause.Active(now);
+        _pause.Set(seconds, now);
+        if (was != _pause.Active(now))
+            _log.Info(was ? "Turn-in: working again" : "Turn-in: paused, another plugin is handing in");
+    }
+
     public void Update(DateTime now)
     {
         try
         {
+            if (_pause.Active(DateTime.UtcNow))
+            {
+                // What was being filled is the other plugin's now; a window still up afterwards is started afresh.
+                _filledSlots.Clear();
+                _pickerPending = false;
+                Status = "paused - another plugin is handing in";
+                return;
+            }
+
             if (!_enabled())
             {
                 Status = "off";

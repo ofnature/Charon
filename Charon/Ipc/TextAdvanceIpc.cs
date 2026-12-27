@@ -25,6 +25,10 @@ namespace Charon.Ipc;
 /// Unlike Force, this lease works BOTH ways — "watch" holds cutscenes on a box whose toggle skips them —
 /// and it is a TTL for the same reason: a caller that dies stops refreshing and the box's own toggle
 /// decides again.
+///
+/// Turn-ins, for a plugin that fills the hand-over windows itself (Odysseus, while it runs):
+///
+/// | Charon.TurnIn.Pause | Func&lt;int, bool&gt; | the turn-in filler stands back for N seconds (capped 300; re-call to refresh); 0 ends it |
 /// </summary>
 public sealed class TextAdvanceIpc : IDisposable
 {
@@ -32,9 +36,17 @@ public sealed class TextAdvanceIpc : IDisposable
     private readonly ICallGateProvider<bool> _isEnabled;
     private readonly ICallGateProvider<bool, int, bool> _cutsceneSet;
     private readonly ICallGateProvider<bool> _cutsceneIsSkipping;
+    private readonly ICallGateProvider<int, bool> _turnInPause;
 
-    public TextAdvanceIpc(IDalamudPluginInterface pluginInterface, TextAdvancer advancer, CutsceneSkipper cutscenes)
+    public TextAdvanceIpc(IDalamudPluginInterface pluginInterface, TextAdvancer advancer, CutsceneSkipper cutscenes, TurnInFiller turnIns)
     {
+        _turnInPause = pluginInterface.GetIpcProvider<int, bool>("Charon.TurnIn.Pause");
+        _turnInPause.RegisterFunc(seconds =>
+        {
+            turnIns.Pause(seconds);
+            return true;
+        });
+
         _cutsceneSet = pluginInterface.GetIpcProvider<bool, int, bool>("Charon.Cutscene.Set");
         _cutsceneIsSkipping = pluginInterface.GetIpcProvider<bool>("Charon.Cutscene.IsSkipping");
         _cutsceneSet.RegisterFunc((skip, seconds) =>
@@ -61,5 +73,6 @@ public sealed class TextAdvanceIpc : IDisposable
         _isEnabled.UnregisterFunc();
         _cutsceneSet.UnregisterFunc();
         _cutsceneIsSkipping.UnregisterFunc();
+        _turnInPause.UnregisterFunc();
     }
 }

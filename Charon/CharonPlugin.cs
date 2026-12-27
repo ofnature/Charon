@@ -522,7 +522,7 @@ public sealed class CharonPlugin : IDalamudPlugin
         _textAdvance = new TextAdvancer(gameGui, () => _config.TextAdvanceEnabled, log);
         _cutsceneSkipper = new CutsceneSkipper(gameGui, _condition, dataManager, log, gameInterop, sigScanner,
             () => _config.CutsceneSkipEnabled);
-        _textAdvanceIpc = new TextAdvanceIpc(pluginInterface, _textAdvance, _cutsceneSkipper);
+        _textAdvanceIpc = new TextAdvanceIpc(pluginInterface, _textAdvance, _cutsceneSkipper, _turnIn);
 
         // The other store: the free company chest, same snapshot honesty, so a crafter can ask where an item is
         // without either window being open.
