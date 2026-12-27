@@ -42,7 +42,7 @@ public sealed record CraftHandoff(string Json, int Crafts, int Units, IReadOnlyL
 
     private sealed record Entry(uint ItemId, int Quantity);
 
-    private sealed record Request(bool KeepOrder, List<Entry> Items);
+    private sealed record ListRequest(bool KeepOrder, List<Entry> Items);
 
     public bool Any => Crafts > 0;
 
@@ -79,14 +79,16 @@ public sealed record CraftHandoff(string Json, int Crafts, int Units, IReadOnlyL
             return new CraftHandoff(string.Empty, 0, 0, excluded);
         }
 
-        var request = new Request(true, crafts.Select(c => new Entry(c.Entry.ItemId, c.Shortfall)).ToList());
-
         return new CraftHandoff(
-            JsonSerializer.Serialize(request, JsonOptions),
+            Request(crafts.Select(c => (c.Entry.ItemId, c.Shortfall))),
             crafts.Count,
             crafts.Sum(c => c.Shortfall),
             excluded);
     }
+
+    /// <summary>The request body for any list of crafts, in Hephaestus's wire format.</summary>
+    public static string Request(IEnumerable<(uint ItemId, int Quantity)> crafts) =>
+        JsonSerializer.Serialize(new ListRequest(true, crafts.Select(c => new Entry(c.ItemId, c.Quantity)).ToList()), JsonOptions);
 
     /// <summary>One line for the UI: what this would ask for, and what it is leaving behind.</summary>
     public static string Describe(CraftHandoff handoff)

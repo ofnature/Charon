@@ -249,6 +249,7 @@ public sealed class CharonPlugin : IDalamudPlugin
     /// <summary>Shared by the retainer board and the bell overlay, so a plan means one thing.</summary>
     private readonly RetainerPlanner _retainerPlanner;
     private readonly RetainerGearService _retainerGear;
+    private readonly GearShoppingService _gearShopping;
     private readonly RetainerEntruster _entruster;
 
     /// <summary>What each retainer holds, as last seen — the store Hephaestus asks for over IPC.</summary>
@@ -661,6 +662,7 @@ public sealed class CharonPlugin : IDalamudPlugin
             () => _jobLevels.LocalContentId, log);
 
         _hephaestus = new HephaestusClient(pluginInterface);
+        _gearShopping = new GearShoppingService(pluginInterface, dataManager, framework, commandManager, log, _gear, _retainerGear, _hephaestus);
 
         // The day's Grand Company request list, for a crafter to read. Read-only: taking a snapshot is the
         // player's action (the button on the page or /charon snapshot), never something another plugin triggers.
@@ -714,7 +716,7 @@ public sealed class CharonPlugin : IDalamudPlugin
             () => _sprintStatus,
             () => $"{_nav.ProviderName}: {(_nav.IsAvailable ? "ready" : "not ready/installed")}"
                   + $" · path {(_nav.IsPathRunning ? "running" : "idle")}",
-            () => $"chests: {_chests.Status} · ATM: {_qte.Status} · saddlebag: {_saddlebag.Status} · commend: {_commend.Status} · turn-in: {_turnIn.Status} · talk: {_textAdvance.Status} · cutscene: {_cutsceneSkipper!.Status} · cursor: {(_config.CursorFinderEnabled || _config.CursorDotEnabled ? _cursorFinder!.Status : "off")} · spawns: {_spawnScanner.Status} · quick kill: {_quickKill.Status} · chest search: {_chestSearch!.Status} · DD: {_ddReader.Status} · ESP: {(_ddEsp!.IsOpen ? _ddEsp.Status : "closed")} · spots: {_palaceSpots.Status} · palantir: {_palaceSpots.PalantirStatus} · trap avoid: {_trapAvoid!.Status} · pomanders: {_pomanders.Status} · aetherpool: {_aetherpool.Status} · auto pomander: {_autoPomander!.Status} · retainer gear: {_retainerGear.Status} · entrust: {_entruster.Status} · dock: {(_config.EdgeDockEnabled || _config.MainWindowMinimized ? _edgeDock!.Status : "off")}",
+            () => $"chests: {_chests.Status} · ATM: {_qte.Status} · saddlebag: {_saddlebag.Status} · commend: {_commend.Status} · turn-in: {_turnIn.Status} · talk: {_textAdvance.Status} · cutscene: {_cutsceneSkipper!.Status} · cursor: {(_config.CursorFinderEnabled || _config.CursorDotEnabled ? _cursorFinder!.Status : "off")} · spawns: {_spawnScanner.Status} · quick kill: {_quickKill.Status} · chest search: {_chestSearch!.Status} · DD: {_ddReader.Status} · ESP: {(_ddEsp!.IsOpen ? _ddEsp.Status : "closed")} · spots: {_palaceSpots.Status} · palantir: {_palaceSpots.PalantirStatus} · trap avoid: {_trapAvoid!.Status} · pomanders: {_pomanders.Status} · aetherpool: {_aetherpool.Status} · auto pomander: {_autoPomander!.Status} · retainer gear: {_retainerGear.Status} · gear shopping: {_gearShopping.Status} · entrust: {_entruster.Status} · dock: {(_config.EdgeDockEnabled || _config.MainWindowMinimized ? _edgeDock!.Status : "off")}",
             () => _lootWatcher.Status,
             // Reading the line IS the refresh: the reader is lazy (nothing local polls it — it
             // exists for IPC), so without this nudge Debug would say "not read yet" forever.
@@ -808,7 +810,8 @@ public sealed class CharonPlugin : IDalamudPlugin
             () => _jobLevels.LocalContentId,
             () => _config.RetainerAutoSelectEnabled,
             () => _retainerSelector.Status,
-            _retainerGear);
+            _retainerGear,
+            _gearShopping);
         _retainersWindow.IsOpen = _config.RetainerWindowVisible; // Dalamud windows default to OPEN
         _retainerWindowShown = _config.RetainerWindowVisible;
         _windowSystem.AddWindow(_retainersWindow);

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
+using Dalamud.Interface.Utility.Raii;
 using Dalamud.Interface.Windowing;
 using Charon.Features.Retainers;
 using Charon.Services.Game;
@@ -35,6 +36,10 @@ public sealed class RetainersWindow : Window
     private readonly Func<string> _characterName;
     private readonly Func<ulong> _contentId;
     private readonly RetainerGearService _gear;
+    private readonly GearShoppingService _shopping;
+
+    /// <summary>The tier each retainer's shopping list shows; no entry = the highest one found.</summary>
+    private readonly Dictionary<string, int> _shoppingTier = new();
 
     private int _tab;
     private string _search = string.Empty;
@@ -51,10 +56,12 @@ public sealed class RetainersWindow : Window
         Func<ulong> contentId,
         Func<bool> autoSelect,
         Func<string> selectorStatus,
-        RetainerGearService gear)
+        RetainerGearService gear,
+        GearShoppingService shopping)
         : base("Charon — Retainers##CharonRetainers")
     {
         _gear = gear;
+        _shopping = shopping;
         BgAlpha = CharonTheme.PanelAlpha;
         _retainers = retainers;
         _planner = planner;
@@ -151,7 +158,9 @@ public sealed class RetainersWindow : Window
             + "Only gear in your bags and armoury is offered, and never anything one of your own gearsets uses.\n"
             + "Melded materia is counted. A swap is only proposed when it unlocks the venture or reaches a new\n"
             + "tier — Perception between two gates buys nothing.\n\n"
-            + "A retainer's gear can only be read while she is summoned, so open her at a bell to plan.");
+            + "A retainer's gear can only be read while she is summoned, so open her at a bell to plan.\n\n"
+            + "\"Find gear to get\" works anywhere once she has been read: the cheapest set for each bigger haul,\n"
+            + "priced by Plutus on your home world. You buy it yourself; crafts can go to Hephaestus's queue.");
         ImGui.Spacing();
 
         if (rows.Count == 0)
@@ -200,11 +209,155 @@ public sealed class RetainersWindow : Window
                 ImGui.Unindent();
             }
 
+            if (atBell || snapshot != null)
+                DrawShopping(row, atBell || snapshot?.Worn != null);
+
             ImGui.Spacing();
         }
 
-        ImGui.TextColored(CharonTheme.TextMuted, $"gear: {_gear.Status}");
+        ImGui.TextColored(CharonTheme.TextMuted, $"gear: {_gear.Status} · shopping: {_shopping.Status}");
         TracePanel.Draw("Gear steps", _gear.Trace);
+    }
+
+    /// <summary>What to buy or craft for her: a button, then the list for the haul size chosen.</summary>
+    private void DrawShopping(RetainerVenture row, bool piecesKnown)
+    {
+        ImGui.Indent();
+        ImGui.PushID("shop" + row.Name);
+
+        if (Buttons.Action("Find gear to get", piecesKnown && !_shopping.Busy, 150f))
+            _shopping.Find(row, _planner.GearGoalFor(row, _planner.Key(_contentId(), row.Name)));
+        ImGui.SameLine();
+
+        var result = _shopping.For(row.Name);
+        if (!piecesKnown)
+            ImGui.TextColored(CharonTheme.TextMuted, "open her at a bell once first, so Charon knows each piece she wears");
+        else if (result == null)
+            ImGui.TextColored(CharonTheme.TextMuted, "what to buy or craft for a bigger haul, cheapest first");
+        else
+            ImGui.TextColored(CharonTheme.TextDim, $"for {result.Goal.VentureName} · {Ago(DateTime.UtcNow - result.FoundUtc)}"
+                + (result.World.Length > 0 ? $" · {result.World} prices" : string.Empty));
+
+        if (piecesKnown && result != null)
+            DrawShoppingResult(row.Name, result);
+
+        ImGui.PopID();
+        ImGui.Unindent();
+    }
+
+    private void DrawShoppingResult(string retainer, GearShoppingService.Result result)
+    {
+        if (result.Note.Length > 0)
+            ImGui.TextColored(CharonTheme.StatusYellow, result.Note);
+
+        if (result.Tiers.Count == 0)
+        {
+            ImGui.TextColored(CharonTheme.TextSecondary, "Nothing to get: she is at the top already, or nothing on offer gets her to a bigger haul.");
+            return;
+        }
+
+        var shown = result.Tiers.FirstOrDefault(t => _shoppingTier.TryGetValue(retainer, out var picked) && t.Tier == picked) ?? result.Tiers[^1];
+        foreach (var tier in result.Tiers)
+        {
+            var cost = tier.Cost > 0 || tier.Unpriced == 0 ? $"{tier.Cost:N0} gil" : string.Empty;
+            var craft = tier.Unpriced > 0 ? $"{(cost.Length > 0 ? " + " : string.Empty)}{tier.Unpriced} to craft" : string.Empty;
+            if (ImGui.RadioButton($"Haul {tier.Tier + 1} of {result.Goal.QuantitySteps}: {cost}{craft}##tier{tier.Tier}", tier == shown))
+                _shoppingTier[retainer] = tier.Tier;
+        }
+
+        var highest = result.Tiers[^1].Tier + 1;
+        if (highest < result.Goal.QuantitySteps)
+            ImGui.TextColored(CharonTheme.TextMuted, $"No unmelded gear on offer reaches haul {highest + 1}.");
+
+        if (ImGui.BeginTable("shopping", 4, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit))
+        {
+            ImGui.TableSetupColumn("Slot", ImGuiTableColumnFlags.WidthFixed, 70f);
+            ImGui.TableSetupColumn("Piece", ImGuiTableColumnFlags.WidthStretch);
+            ImGui.TableSetupColumn("Buy", ImGuiTableColumnFlags.WidthFixed, 130f);
+            ImGui.TableSetupColumn("Craft", ImGuiTableColumnFlags.WidthFixed, 70f);
+            ImGui.TableHeadersRow();
+
+            for (var i = 0; i < shown.Rows.Count; i++)
+                DrawShoppingRow(result, shown, shown.Rows[i], i);
+
+            ImGui.EndTable();
+        }
+
+        var after = result.Goal.Gatherer
+            ? $"Gathering {shown.After.Gathering:N0} · Perception {shown.After.Perception:N0}"
+            : $"item level {shown.After.ItemLevel}";
+        ImGui.TextColored(CharonTheme.StatusGreen, $"Wearing all of it: {after}");
+        ImGui.SameLine();
+        ImGui.TextColored(CharonTheme.TextMuted, "· then open her at a bell and press Equip");
+
+        var crafts = GearShopping.Crafts(shown);
+        if (crafts.Count > 1 && Buttons.Action($"Queue all {crafts.Sum(c => c.Quantity)} crafts", _shopping.HephaestusLoaded, 170f))
+            _shopping.QueueCrafts(crafts);
+    }
+
+    private void DrawShoppingRow(GearShoppingService.Result result, ShoppingTier tier, ShoppingRow row, int index)
+    {
+        ImGui.PushID(index);
+        ImGui.TableNextRow();
+        ImGui.TableNextColumn();
+        ImGui.TextColored(CharonTheme.TextDim, SlotName(row.Slot));
+
+        ImGui.TableNextColumn();
+        var arrived = row.Source != GearSource.Held && _shopping.Arrived(result, tier, row);
+        using (ImRaii.PushColor(ImGuiCol.Text, arrived ? CharonTheme.StatusGreen : CharonTheme.TextStrong))
+        {
+            if (ImGui.Selectable(PieceText(row.Piece, result.Goal.Gatherer)))
+                ImGui.SetClipboardText(row.Piece.Name);
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Click to copy the name (paste it in the market board's search).");
+
+        ImGui.TableNextColumn();
+        if (row.Source == GearSource.Held)
+            ImGui.TextColored(CharonTheme.TextDim, "you hold it");
+        else if (arrived)
+            ImGui.TextColored(CharonTheme.StatusGreen, "got it");
+        else if (row.Price is { } price)
+        {
+            var npc = row.Source == GearSource.Vendor;
+            var text = npc ? $"NPC {price:N0} gil" : $"{price:N0} gil";
+            if (!_shopping.PlutusLoaded)
+                ImGui.TextColored(CharonTheme.TextStrong, text);
+            else
+            {
+                if (ImGui.SmallButton(text))
+                {
+                    if (npc)
+                        _shopping.ShowItem(row.Piece.Name);
+                    else
+                        _shopping.ShowMarket(row.Piece.Name);
+                }
+
+                if (ImGui.IsItemHovered())
+                {
+                    ImGui.SetTooltip(npc
+                        ? "Sold by an NPC. Click to see who sells it in Plutus."
+                        : "Cheapest on your home world, before the market tax. Click to see the listings in Plutus.");
+                }
+            }
+        }
+        else
+            ImGui.TextColored(CharonTheme.TextMuted, row.Marketable ? "nobody selling" : "not on the market");
+
+        ImGui.TableNextColumn();
+        if (row.Craftable && !arrived)
+        {
+            using var disabled = ImRaii.Disabled(!_shopping.HephaestusLoaded);
+            if (ImGui.SmallButton("Queue"))
+                _shopping.QueueCrafts([(row.Piece.ItemId, 1)]);
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(_shopping.HephaestusLoaded
+                    ? "Adds one to Hephaestus's queue. Nothing starts until you start the queue there."
+                    : "Hephaestus is not loaded.");
+        }
+
+        ImGui.PopID();
     }
 
     private void DrawGearPlan(RetainerGearService.View view)

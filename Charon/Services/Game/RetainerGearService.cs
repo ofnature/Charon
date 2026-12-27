@@ -180,6 +180,20 @@ public sealed unsafe class RetainerGearService : IDisposable
     public RetainerGearSnapshot? Snapshot(string retainer) =>
         _config.RetainerGear.TryGetValue(_planner.Key(_contentId(), retainer), out var snapshot) ? snapshot : null;
 
+    /// <summary>What she wears: read live at the bell, else as remembered. Null when her gear has never been read piece by piece.</summary>
+    public IReadOnlyList<RetainerPiece>? WornBy(string retainer) =>
+        Current(DateTime.UtcNow) is { } view && view.Retainer == retainer
+            ? view.Worn
+            : Snapshot(retainer)?.Worn?.Select(w => new RetainerPiece(w.ItemId, _planner.ItemName(w.ItemId), w.Hq, w.Slot, w.ItemLevel,
+                w.Gathering, w.Perception, w.TwoHanded, w.Unique)).ToList();
+
+    /// <summary>The player's own pieces she could wear (none while the gearsets are not loaded).</summary>
+    public IReadOnlyList<RetainerPiece> HeldFor(RetainerVenture row)
+    {
+        var gearsetIds = _gear.ReadGearsetItemIds();
+        return gearsetIds.Count == 0 ? [] : ReadCandidates(row.JobId, row.Level, gearsetIds.ToHashSet());
+    }
+
     /// <summary>
     /// The plan for whichever retainer is at the bell, or null when none is (her gear is only in memory
     /// while she is summoned). Cached for a second: the window redraws every frame.
@@ -421,7 +435,8 @@ public sealed unsafe class RetainerGearService : IDisposable
         var stats = view.Plan.Before;
         var key = _planner.Key(_contentId(), view.Retainer);
         if (_config.RetainerGear.TryGetValue(key, out var held)
-            && held.ItemLevel == stats.ItemLevel && held.Gathering == stats.Gathering && held.Perception == stats.Perception)
+            && held.ItemLevel == stats.ItemLevel && held.Gathering == stats.Gathering && held.Perception == stats.Perception
+            && held.Worn != null && held.Worn.Select(w => (w.ItemId, w.Hq, w.Slot)).SequenceEqual(view.Worn.Select(w => (w.ItemId, w.Hq, w.Slot))))
         {
             held.CapturedUtc = nowUtc; // same numbers: refresh the age in memory, no need to write the file
             return;
@@ -430,6 +445,11 @@ public sealed unsafe class RetainerGearService : IDisposable
         _config.RetainerGear[key] = new RetainerGearSnapshot
         {
             ItemLevel = stats.ItemLevel, Gathering = stats.Gathering, Perception = stats.Perception, CapturedUtc = nowUtc,
+            Worn = view.Worn.Select(w => new WornGear
+            {
+                ItemId = w.ItemId, Hq = w.Hq, Slot = w.Slot, ItemLevel = w.ItemLevel, Gathering = w.Gathering, Perception = w.Perception,
+                TwoHanded = w.TwoHanded, Unique = w.Unique,
+            }).ToList(),
         };
         _save();
     }

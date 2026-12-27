@@ -75,6 +75,22 @@ public sealed class RetainerGearSnapshot
     public int Gathering { get; set; }
     public int Perception { get; set; }
     public DateTime CapturedUtc { get; set; }
+
+    /// <summary>The pieces themselves, so gear can be planned away from the bell. Null = saved before this was kept.</summary>
+    public List<WornGear>? Worn { get; set; }
+}
+
+/// <summary>One remembered worn piece — the persisted half of <see cref="RetainerPiece"/>.</summary>
+public sealed class WornGear
+{
+    public uint ItemId { get; set; }
+    public bool Hq { get; set; }
+    public GearSlot Slot { get; set; }
+    public int ItemLevel { get; set; }
+    public int Gathering { get; set; }
+    public int Perception { get; set; }
+    public bool TwoHanded { get; set; }
+    public bool Unique { get; set; }
 }
 
 /// <summary>Rules the game enforces on changing a retainer's gear.</summary>
@@ -189,7 +205,7 @@ public static class RetainerGearMath
 public static class RetainerGearOptimizer
 {
     /// <summary>One way to fill a slot group: the pieces, where they go, and what they add.</summary>
-    private sealed record Option(IReadOnlyList<(GearSlot Slot, RetainerPiece Piece)> Fill, int Gathering, int Perception, int Levels, int Changes);
+    internal sealed record Option(IReadOnlyList<(GearSlot Slot, RetainerPiece Piece)> Fill, int Gathering, int Perception, int Levels, int Changes);
 
     public static GearPlan Plan(IReadOnlyList<RetainerPiece> worn, IReadOnlyList<RetainerPiece> candidates, GearGoal goal)
     {
@@ -307,7 +323,7 @@ public static class RetainerGearOptimizer
         GearSlot.Ears, GearSlot.Neck, GearSlot.Wrists,
     ];
 
-    private static List<List<Option>> Groups(IReadOnlyList<RetainerPiece> worn, IReadOnlyList<RetainerPiece> candidates)
+    internal static List<List<Option>> Groups(IReadOnlyList<RetainerPiece> worn, IReadOnlyList<RetainerPiece> candidates)
     {
         var groups = new List<List<Option>> { HandOptions(worn, candidates), RingOptions(worn, candidates) };
 
@@ -322,7 +338,7 @@ public static class RetainerGearOptimizer
         return groups;
     }
 
-    private static readonly Option Empty = new([], 0, 0, 0, 0);
+    internal static readonly Option Empty = new([], 0, 0, 0, 0);
 
     private static Option Make(params (GearSlot Slot, RetainerPiece Piece)[] fill)
     {
