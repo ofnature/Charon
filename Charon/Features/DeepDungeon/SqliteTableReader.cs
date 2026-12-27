@@ -17,8 +17,8 @@ namespace Charon.Features.DeepDungeon;
 /// the record format. Anything else — a WITHOUT ROWID table, a non-UTF-8 database, a malformed
 /// page — throws <see cref="InvalidDataException"/> rather than guessing.
 ///
-/// It reads the MAIN file only: changes still sitting in a <c>-wal</c> file are invisible here,
-/// which is why the caller checks for one and says so.
+/// It reads the bytes it is given: changes still sitting in a <c>-wal</c> file are only seen when the
+/// caller folds them in first with <see cref="SqliteWal"/>.
 /// </summary>
 public static class SqliteTableReader
 {

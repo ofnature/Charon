@@ -214,4 +214,142 @@ public sealed class WindowDockTests
     {
         Assert.False(WindowDock.HoldSwapIn(true, TimeSpan.Zero, WindowDock.RenderWaitLimit));
     }
+
+    // ── Fill a screen ──
+
+    [Fact]
+    public void Fill_TakesTheChosenScreen()
+    {
+        // Korha on the middle screen, Saar on the right-hand one, wherever the game started them.
+        var startedOnTheLeft = new Box(-1900, 30, 1040, 759);
+
+        Assert.Equal(1, WindowDock.FillScreen(Three, 1, startedOnTheLeft));
+        Assert.Equal(2, WindowDock.FillScreen(Three, 2, startedOnTheLeft));
+    }
+
+    [Fact]
+    public void Fill_Automatic_IsTheScreenTheWindowIsOn()
+    {
+        Assert.Equal(0, WindowDock.FillScreen(Three, WindowDock.Auto, new Box(-1900, 30, 1040, 759)));
+        Assert.Equal(2, WindowDock.FillScreen(Three, WindowDock.Auto, new Box(2000, 30, 1040, 759)));
+    }
+
+    [Fact]
+    public void Fill_AScreenThatIsGone_FallsBackToWhereTheWindowIs()
+    {
+        Assert.Equal(1, WindowDock.FillScreen(Three, 7, new Box(100, 100, 1040, 759)));
+    }
+
+    [Fact]
+    public void Fill_AWindowOnNoScreen_GoesToThePrimary()
+    {
+        Assert.Equal(1, WindowDock.FillScreen(Three, WindowDock.Auto, new Box(9000, 9000, 800, 600)));
+        Assert.Equal(1, WindowDock.FillScreen(Three, WindowDock.Auto, null));
+        Assert.Equal(-1, WindowDock.FillScreen([], WindowDock.Auto, null));
+    }
+
+    [Fact]
+    public void Fill_TheRestBoxLiesInsideItsScreen()
+    {
+        foreach (var screen in Three)
+        {
+            var rest = WindowDock.RestBox(screen.Work);
+            var (x, y) = rest.Centre;
+
+            Assert.True(screen.Work.Contains(x, y));
+            Assert.True(screen.Work.Contains(rest.Left, rest.Top));
+            Assert.True(screen.Work.Contains(rest.Left + rest.Width - 1, rest.Top + rest.Height - 1));
+            Assert.True(rest.Width >= 1024 && rest.Height >= 720); // not under the game's own minimum
+        }
+    }
+
+    [Fact]
+    public void Fill_NothingToDo_OnlyWhenMaximisedOnTheWantedScreen()
+    {
+        var middle = Three[1].Work;
+        var maximisedThere = new Box(middle.Left - 8, middle.Top - 8, middle.Width + 16, middle.Height + 16);
+
+        Assert.True(WindowDock.FillsAlready(true, maximisedThere, middle));
+        Assert.False(WindowDock.FillsAlready(false, maximisedThere, middle));  // same size, not maximised
+        Assert.False(WindowDock.FillsAlready(true, maximisedThere, Three[2].Work)); // maximised on another screen
+    }
+
+    [Fact]
+    public void Fill_TakesNoPartInTheDock()
+    {
+        Assert.Equal(DockMove.Stay, WindowDock.Decide(DockMode.Fill, DockPlace.None, focused: true, mainTakenByOther: true));
+        Assert.Equal(DockMove.Stay, WindowDock.Decide(DockMode.Fill, DockPlace.None, focused: false, mainTakenByOther: false));
+    }
+
+    // The roommate's desk: one screen on the left, two stacked in the middle, one on the right.
+    private static readonly Screen[] Stacked =
+    [
+        new(new Box(-1920, 540, 1920, 1032), false),
+        new(new Box(0, 0, 1920, 1032), false),
+        new(new Box(0, 1080, 1920, 1032), true),
+        new(new Box(1920, 540, 1920, 1032), false),
+    ];
+
+    [Fact]
+    public void ScreenLabels_ForStackedScreens_SayUpperAndLower()
+    {
+        Assert.Equal("Screen 1 (left), 1920x1032", WindowDock.ScreenLabel(Stacked, 0));
+        Assert.Equal("Screen 2 (centre, upper), 1920x1032", WindowDock.ScreenLabel(Stacked, 1));
+        Assert.Equal("Screen 3 (centre, lower), primary, 1920x1032", WindowDock.ScreenLabel(Stacked, 2));
+        Assert.Equal("Screen 4 (right), 1920x1032", WindowDock.ScreenLabel(Stacked, 3));
+    }
+
+    [Fact]
+    public void ScreenLabels_OnlyStackedScreens_SayJustUpperAndLower()
+    {
+        Screen[] two = [new(new Box(0, 0, 1920, 1032), true), new(new Box(0, 1080, 1920, 1032), false)];
+
+        Assert.Equal("Screen 1 (upper), primary, 1920x1032", WindowDock.ScreenLabel(two, 0));
+        Assert.Equal("Screen 2 (lower), 1920x1032", WindowDock.ScreenLabel(two, 1));
+    }
+
+    [Fact]
+    public void ASmallerScreenAboveAWiderOne_IsStillTheSameColumn()
+    {
+        Screen[] desk = [new(new Box(320, -720, 1280, 680), false), new(new Box(0, 0, 1920, 1032), true)];
+
+        Assert.Equal("upper", WindowDock.Position(desk, 0));
+        Assert.Equal("lower", WindowDock.Position(desk, 1));
+    }
+
+    [Fact]
+    public void OneScreen_HasNoPositionWords()
+    {
+        Assert.Equal("Screen 1, primary, 1920x1032", WindowDock.ScreenLabel([new Screen(Work, true)], 0));
+    }
+
+    [Fact]
+    public void Fill_Automatic_FindsAStackedScreenToo()
+    {
+        // A window the launch script put on the lower middle screen is filled THERE.
+        Assert.Equal(2, WindowDock.FillScreen(Stacked, WindowDock.Auto, new Box(200, 1200, 1040, 759)));
+        Assert.Equal(1, WindowDock.FillScreen(Stacked, WindowDock.Auto, new Box(200, 100, 1040, 759)));
+    }
+
+    [Fact]
+    public void AnUnmaximiseRightAfterARenderChange_IsTheGames()
+    {
+        var changed = new DateTime(2026, 12, 20, 16, 1, 20, DateTimeKind.Utc);
+
+        // Seen on Korha: the profile wrote its settings, the window came back un-maximised.
+        Assert.True(WindowDock.GameUnmaximised(true, false, changed, changed.AddSeconds(0.2)));
+        Assert.True(WindowDock.GameUnmaximised(true, false, changed, changed.AddSeconds(5)));
+    }
+
+    [Fact]
+    public void AnUnmaximiseWithNoRenderChangeJustBefore_IsThePlayers()
+    {
+        var changed = new DateTime(2026, 12, 20, 16, 1, 20, DateTimeKind.Utc);
+
+        Assert.False(WindowDock.GameUnmaximised(true, false, null, changed));                     // never changed
+        Assert.False(WindowDock.GameUnmaximised(true, false, changed, changed.AddSeconds(6)));   // too long after
+        Assert.False(WindowDock.GameUnmaximised(true, false, changed, changed.AddSeconds(-1)));  // before it
+        Assert.False(WindowDock.GameUnmaximised(true, true, changed, changed.AddSeconds(1)));    // still maximised
+        Assert.False(WindowDock.GameUnmaximised(false, false, changed, changed.AddSeconds(1)));  // was not maximised
+    }
 }

@@ -200,6 +200,10 @@ public sealed unsafe class WindowTextDump
     {
         _walkRows = walkRows;
 
+        // Cleared before anything can return: a closed window must not answer with the last window's values.
+        ValueTexts = [];
+        AtkValueDump = [];
+
         var lines = new List<(int, float, float, string)>();
 
         try
@@ -226,7 +230,6 @@ public sealed unsafe class WindowTextDump
             var seen = new HashSet<nint>();
             var types = new Dictionary<int, int>();
             LastRowsReached = 0;
-            ValueTexts = [];
 
             Walk(unit->RootNode, lines, seen, types, 0);
 

@@ -4,9 +4,11 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Charon.Features.DeepDungeon;
 using Charon.Ipc;
 using Dalamud.Plugin;
+using Dalamud.Plugin.Ipc;
 using Dalamud.Plugin.Services;
 
 namespace Charon.Services.Game;
@@ -43,6 +45,13 @@ public sealed class PalaceSpotService : IDisposable
     private const string StoreFileName = "palace-spots.json";
     private static readonly TimeSpan ScanInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan SaveInterval = TimeSpan.FromSeconds(60);
+
+    /// <summary>Palantir announces here (with the zone's traps, which Charon does not use) each time it
+    /// has synced a floor set - the moment its file has something new.</summary>
+    private const string PalantirWatchGate = "Palantir.WatchTraps";
+
+    /// <summary>How often Palantir's file is read again while in a deep dungeon, announcement or not.</summary>
+    private static readonly TimeSpan PalantirInterval = TimeSpan.FromSeconds(60);
 
     private readonly IDalamudPluginInterface _pluginInterface;
     private readonly IObjectTable _objectTable;
@@ -89,6 +98,14 @@ public sealed class PalaceSpotService : IDisposable
     private int _lastFloor = -1;
     private uint _lastTerritory;
     private int _seenThisSession;
+    private bool _floorLogged;
+    private DateTime _floorSinceUtc;
+
+    private readonly ICallGateSubscriber<List<Vector3>, object>? _palantirWatch;
+    private volatile bool _palantirKick = true;
+    private DateTime _nextPalantirUtc;
+    private Task<(int Rows, List<PalantirMarkers.Marker>? Markers)>? _palantirRead;
+    private int _palantirAddedTotal;
 
     public PalaceSpotService(
         IDalamudPluginInterface pluginInterface, IObjectTable objectTable, IClientState clientState,
@@ -110,6 +127,30 @@ public sealed class PalaceSpotService : IDisposable
 
         _chat.ChatMessage += OnChatMessage;
         _chat.LogMessage += OnLogMessage;
+
+        try
+        {
+            _palantirWatch = pluginInterface.GetIpcSubscriber<List<Vector3>, object>(PalantirWatchGate);
+            _palantirWatch.Subscribe(OnPalantirSynced);
+        }
+        catch (Exception ex)
+        {
+            _palantirWatch = null;
+            _log.Debug(ex, "Palace spots: could not listen to {0}", PalantirWatchGate);
+        }
+    }
+
+    /// <summary>Palantir's spots on this client: what the last read found, or why there was none.</summary>
+    public string PalantirStatus { get; private set; } = "not read yet (reads in a deep dungeon)";
+
+    /// <summary>Palantir's database on this client, beside Charon's own config folder.</summary>
+    private string? PalantirPath
+    {
+        get
+        {
+            var root = _pluginInterface.ConfigDirectory.Parent;
+            return root == null ? null : Path.Combine(root.FullName, "Palantir", "palantir.db");
+        }
     }
 
     public string Status { get; private set; } = "not in a deep dungeon";
@@ -151,16 +192,22 @@ public sealed class PalaceSpotService : IDisposable
 
         EnsureLoaded();
         ResolvePendingTrap(nowUtc);
+        UpdatePalantir(nowUtc);
 
         // A new floor (or a new floor set) knows nothing yet — the pomanders are per floor.
         var territory = _clientState.TerritoryType;
         if (snapshot.Floor != _lastFloor || territory != _lastTerritory)
         {
             if (territory != _lastTerritory)
+            {
                 AskFleet(territory);
+                _palantirKick = true;
+            }
 
             _intel.Reset();
             _activeLayout = -1;
+            _floorLogged = false;
+            _floorSinceUtc = nowUtc;
             _lastFloor = snapshot.Floor;
             _lastTerritory = territory;
         }
@@ -170,6 +217,7 @@ public sealed class PalaceSpotService : IDisposable
             _nextScanUtc = nowUtc + ScanInterval;
             Record(territory);
             FindActiveLayout(territory);
+            LogFloorOnce(territory, snapshot, nowUtc);
         }
 
         if (_dirty && nowUtc - _lastSaveUtc >= SaveInterval)
@@ -277,16 +325,8 @@ public sealed class PalaceSpotService : IDisposable
 
         try
         {
-            // Palace Pal may be running: open without locking it out.
-            byte[] bytes;
-            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var copy = new MemoryStream())
-            {
-                stream.CopyTo(copy);
-                bytes = copy.ToArray();
-            }
-
-            var table = SqliteTableReader.Read(bytes, "Locations");
+            // Palace Pal may be running: read without locking it out, its -wal included.
+            var table = SqliteTableReader.Read(SqliteWal.ReadFile(path), "Locations");
             int territoryCol = table.IndexOf("TerritoryType"), typeCol = table.IndexOf("Type"),
                 xCol = table.IndexOf("X"), yCol = table.IndexOf("Y"), zCol = table.IndexOf("Z"),
                 seenCol = table.IndexOf("Seen");
@@ -308,12 +348,7 @@ public sealed class PalaceSpotService : IDisposable
                     added++;
             }
 
-            var wal = path + "-wal";
-            var walNote = File.Exists(wal) && new FileInfo(wal).Length > 0
-                ? " (Palace Pal has unsaved changes in its -wal file; close the game and import again for those)"
-                : "";
-
-            ImportStatus = $"read {table.Rows.Count:N0} rows from Palace Pal, {added:N0} new{walNote}";
+            ImportStatus = $"read {table.Rows.Count:N0} rows from Palace Pal, {added:N0} new";
             _log.Info("Palace spots: {0}", ImportStatus);
 
             _config.PalacePalImported = true;
@@ -335,8 +370,109 @@ public sealed class PalaceSpotService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Takes the spots Palantir has synced into its own file (see <see cref="PalantirMarkers"/>): read off
+    /// the framework thread on entering a floor set, when Palantir says it has synced one, and every
+    /// minute while in a deep dungeon. New spots join the store as guesses (a spot this player saw in
+    /// Palantir comes in as Seen) and are sent to the fleet at once, so one client with Palantir feeds
+    /// every box. Nothing is written to Palantir's file.
+    /// </summary>
+    private void UpdatePalantir(DateTime nowUtc)
+    {
+        if (_palantirRead is { IsCompleted: true } done)
+        {
+            _palantirRead = null;
+            ApplyPalantir(done);
+        }
+
+        if (!_config.PalantirImportEnabled)
+        {
+            PalantirStatus = "off";
+            return;
+        }
+
+        if (_palantirRead != null || (!_palantirKick && nowUtc < _nextPalantirUtc))
+            return;
+
+        _palantirKick = false;
+        _nextPalantirUtc = nowUtc + PalantirInterval;
+        var path = PalantirPath;
+        if (path == null || !File.Exists(path))
+        {
+            PalantirStatus = "Palantir is not installed on this client (its spots still arrive from a box that has it)";
+            return;
+        }
+
+        _palantirRead = Task.Run(() =>
+        {
+            var table = SqliteTableReader.Read(SqliteWal.ReadFile(path), PalantirMarkers.Table);
+            return (table.Rows.Count, PalantirMarkers.Read(table));
+        });
+    }
+
+    private void ApplyPalantir(Task<(int Rows, List<PalantirMarkers.Marker>? Markers)> read)
+    {
+        var at = DateTime.Now.ToString("HH:mm");
+        if (read.IsFaulted)
+        {
+            var error = read.Exception?.GetBaseException();
+            PalantirStatus = $"{at}: could not read Palantir's database: {error?.Message}";
+            _log.Warning(error, "Palace spots: Palantir read failed");
+            return;
+        }
+
+        var (rows, markers) = read.Result;
+        if (markers == null)
+        {
+            PalantirStatus = $"{at}: Palantir's database has an unexpected layout - nothing taken";
+            return;
+        }
+
+        var added = new Dictionary<uint, List<Spot>>();
+        foreach (var m in markers)
+        {
+            if (!_store!.Add(m.Territory, m.Kind, m.X, m.Y, m.Z, m.Seen))
+                continue;
+            if (!added.TryGetValue(m.Territory, out var list))
+                added[m.Territory] = list = new();
+            list.Add(new Spot(m.Kind, m.X, m.Y, m.Z, m.Seen));
+        }
+
+        var count = added.Values.Sum(l => l.Count);
+        _palantirAddedTotal += count;
+        var me = _localName();
+        if (count > 0)
+        {
+            _dirty = true;
+            if (me.Length > 0)
+            {
+                foreach (var (territory, spots) in added)
+                {
+                    foreach (var frame in SpotRelay.Answer(me, "palantir", territory, spots))
+                        _relay.Publish(RelayClient.SpotsChannel, frame);
+                }
+            }
+
+            _log.Info("Palace spots: took {0} new spot(s) from Palantir ({1} usable of {2} markers), sent to the fleet", count, markers.Count, rows);
+        }
+
+        PalantirStatus = $"{at}: {markers.Count:N0} usable of {rows:N0} markers in Palantir's database, {count:N0} new"
+                         + (_palantirAddedTotal > 0 ? $" · {_palantirAddedTotal:N0} taken this session, shared with the fleet" : "");
+    }
+
+    private void OnPalantirSynced(List<Vector3> _) => _palantirKick = true;
+
     public void Dispose()
     {
+        try
+        {
+            _palantirWatch?.Unsubscribe(OnPalantirSynced);
+        }
+        catch (Exception)
+        {
+            // Palantir's gate may already be gone; nothing to undo then.
+        }
+
         _chat.ChatMessage -= OnChatMessage;
         _chat.LogMessage -= OnLogMessage;
         if (_dirty)
@@ -370,6 +506,45 @@ public sealed class PalaceSpotService : IDisposable
     }
 
     /// <summary>The floor's layout, read from where we are standing (the two layouts sit apart).</summary>
+    /// <summary>
+    /// Once per floor, at Info: what the set holds and what the floor filter does with it - the evidence
+    /// for "the spots are there but not drawn". Written once the layout is placed, or after 10s without.
+    /// </summary>
+    private void LogFloorOnce(uint territory, DeepDungeonReader.Snapshot snapshot, DateTime nowUtc)
+    {
+        if (_floorLogged || (_activeLayout < 0 && nowUtc - _floorSinceUtc < TimeSpan.FromSeconds(10))
+            || _objectTable.LocalPlayer is not { } me)
+            return;
+
+        _floorLogged = true;
+        var layouts = _geometry.Layouts(territory);
+        int traps = 0, hoards = 0, offFloor = 0, inNoBox = 0, trapsNear = 0;
+        foreach (var spot in _store!.In(territory))
+        {
+            if (spot.Kind == SpotKind.Trap) traps++; else hoards++;
+            if (FloorRooms.LayoutAt(layouts, spot.X, spot.Z) < 0)
+                inNoBox++;
+            if (!FloorRooms.OnThisFloor(layouts, _activeLayout, snapshot.Rooms, spot.X, spot.Z))
+            {
+                offFloor++;
+                continue;
+            }
+
+            if (spot.Kind == SpotKind.Trap
+                && Vector3.Distance(me.Position, new Vector3(spot.X, spot.Y, spot.Z)) <= 40f)
+                trapsNear++;
+        }
+
+        var builtRooms = snapshot.Rooms.Count(r => r != 0);
+        _log.Info("Palace spots: floor {0} of territory {1} — {2} trap / {3} hoard spots in the set; {4} off this floor, "
+                  + "{5} in no room box; {6} trap spots within 40y of us; layout {7} of {8}, {9} rooms built; "
+                  + "traps shown {10}, hoards shown {11}; ESP traps {12}, hoards {13}",
+            snapshot.Floor, territory, traps, hoards, offFloor, inNoBox, trapsNear,
+            _activeLayout < 0 ? "not placed" : ((char)('A' + _activeLayout)).ToString(), layouts.Count, builtRooms,
+            _intel.Shows(SpotKind.Trap), _intel.Shows(SpotKind.Hoard),
+            _config.DeepDungeonEspLikelyTraps, _config.DeepDungeonEspLikelyHoards);
+    }
+
     private void FindActiveLayout(uint territory)
     {
         if (_activeLayout >= 0 || _objectTable.LocalPlayer is not { } me)

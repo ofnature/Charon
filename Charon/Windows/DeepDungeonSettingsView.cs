@@ -224,6 +224,22 @@ public static class DeepDungeonSettingsView
 
             if (palaceSpots.ImportStatus.Length > 0)
                 ImGui.TextColored(CharonTheme.TextDisabled, palaceSpots.ImportStatus);
+
+            var palantir = config.PalantirImportEnabled;
+            if (ImGui.Checkbox("Take spots from Palantir##ddesp", ref palantir))
+            {
+                config.PalantirImportEnabled = palantir;
+                save();
+            }
+
+            CharonTheme.HelpMarker("Palantir is a separate plugin with a shared, crowdsourced database of trap\n"
+                                   + "and hoard spots. Install it on ANY one client: each floor set it downloads\n"
+                                   + "(it fetches the one you are in) is read from its file and shared with the\n"
+                                   + "whole fleet. Taken the way Palantir draws them by default: a trap once 4\n"
+                                   + "players reported it, a hoard once 2 did, or anything you saw yourself.\n"
+                                   + "Charon only reads Palantir's file; it never changes it. Palantir draws its\n"
+                                   + "own spots too, so you may want its drawing off.");
+            ImGui.TextColored(CharonTheme.TextDisabled, "Palantir: " + palaceSpots.PalantirStatus);
             ImGui.Unindent();
         }
     }

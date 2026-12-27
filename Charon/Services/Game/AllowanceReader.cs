@@ -110,14 +110,19 @@ public sealed class AllowanceReader
     {
         if (_addon != null)
         {
-            if (IsOpen(_addon) && ReadFrom(_addon, nowUtc))
+            if (ReadFrom(_addon, nowUtc))
             {
                 _misses = 0;
                 return;
             }
 
-            // A latched window that stops answering is not the Timers window any more — it was once a wrong
-            // guess, or it has been restructured. Look again rather than reporting that read forever.
+            // The Timers window under its known name is simply closed: keep the last read and its age, and wait
+            // for it to open again. Letting go here meant a search and two log lines every time it was shut.
+            if (_addon == KnownAddon)
+                return;
+
+            // Any other latched window that stops answering was a wrong guess, or has been restructured. Look
+            // again rather than reporting that read forever.
             if (++_misses >= 3)
             {
                 _log.Information("[Allowances] '{0}' stopped answering — searching again.", _addon);
@@ -240,8 +245,6 @@ public sealed class AllowanceReader
 
     /// <summary>Read the latched window: fills the lines when it still holds them, and says whether it did.</summary>
     private bool ReadFrom(string addon, DateTime nowUtc) => Probe(addon, nowUtc, []);
-
-    private bool IsOpen(string addon) => _windows.Read(addon).Count > 0;
 
     private static string Describe(TimeSpan age) => age.TotalMinutes switch
     {

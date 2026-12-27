@@ -51,6 +51,17 @@ public sealed class WindowDockService : IDisposable
     /// <summary>The last placement came out a different size than asked, in words; else empty.</summary>
     private string _shortfall = string.Empty;
 
+    /// <summary>The character whose window "fill a screen" has dealt with this login; 0 = not yet.</summary>
+    private ulong _filledFor;
+    private int _fillTries;
+    private const int MaxFillTries = 3;
+
+    /// <summary>The filled window was maximised at the last look (so an un-maximise can be seen as it happens).</summary>
+    private bool _wasMaximised;
+
+    /// <summary>How often this session the game un-maximised the filled window and it was maximised again.</summary>
+    private int _refills;
+
     public WindowDockService(CharonConfig config, Func<ulong> contentId, FrameWatch frames,
         BotRenderProfile render, Action save, IPluginLog log)
     {
@@ -70,7 +81,7 @@ public sealed class WindowDockService : IDisposable
         // Still on: leave the window where the dock put it — the next load (a reload, nearly always)
         // carries on from there. The original placement stays on disk for when it is turned off.
         if (_owner != 0 && _saved != null
-            && (DockMode)Math.Clamp(_config.RenderProfileFor(_owner).WindowMode, 0, 2) != DockMode.Off)
+            && (DockMode)Math.Clamp(_config.RenderProfileFor(_owner).WindowMode, 0, 3) is DockMode.Docked or DockMode.Swap)
             _log.Info("Window dock: plugin unloading — window left where it is, the dock is still on");
         else
             Release("the plugin unloaded");
@@ -88,6 +99,8 @@ public sealed class WindowDockService : IDisposable
         {
             Release("the character changed");
             _owner = contentId;
+            _filledFor = 0;
+            _fillTries = 0;
             Resume(contentId);
         }
 
@@ -97,13 +110,25 @@ public sealed class WindowDockService : IDisposable
             return;
         }
 
-        var mode = (DockMode)Math.Clamp(_config.RenderProfileFor(contentId).WindowMode, 0, 2);
+        var mode = (DockMode)Math.Clamp(_config.RenderProfileFor(contentId).WindowMode, 0, 3);
         if (mode == DockMode.Off)
         {
             Release("turned off");
+            _filledFor = 0;
+            _fillTries = 0;
             Status = "off for this character";
             return;
         }
+
+        if (mode == DockMode.Fill)
+        {
+            Release("changed to fill a screen");
+            Fill(contentId);
+            return;
+        }
+
+        _filledFor = 0;
+        _fillTries = 0;
 
         var window = _process.MainWindowHandle;
         var slots = WindowDock.ClampSlots(_config.WindowDockSlots);
@@ -182,6 +207,94 @@ public sealed class WindowDockService : IDisposable
             _ => $"{Describe(mode)} — the window would not move",
         } + _shortfall + MinimumText();
     }
+
+    /// <summary>
+    /// "Fill a screen": once per login (and when the mode is switched on) the window is maximised on its
+    /// screen, then left alone - a window the player un-maximises stays as they put it. The one exception:
+    /// the GAME un-maximises its window when the render profile writes a setting (it resizes to its saved
+    /// windowed size), so an un-maximise within a few seconds of that is undone. Nothing is saved or put
+    /// back: maximising is what a person would do by hand.
+    /// </summary>
+    private void Fill(ulong contentId)
+    {
+        var window = _process.MainWindowHandle;
+        var (width, height) = GameWindow.PictureSize(window);
+        if (_filledFor == contentId)
+        {
+            var maximised = GameWindow.IsMaximised(window);
+            var nowUtc = DateTime.UtcNow;
+            if (WindowDock.GameUnmaximised(_wasMaximised, maximised, _render.SettingsChangedUtc, nowUtc))
+            {
+                // The game resized its own window when the render profile wrote a setting: fill again.
+                _refills++;
+                _log.Info($"Window dock: the game un-maximised the window (picture {width}x{height}) "
+                          + "right after the render profile changed a setting — maximising it again");
+                _filledFor = 0;
+                _fillTries = 0;
+            }
+            else
+            {
+                if (_wasMaximised && !maximised)
+                    _log.Info($"Window dock: the window was un-maximised (picture {width}x{height}) with no "
+                              + "render change just before — taken as the player's doing, left as it is");
+                _wasMaximised = maximised;
+                Status = $"fills a screen — done for this login, picture {width}x{height}"
+                         + (maximised ? string.Empty : " (un-maximised by hand, left as it is)")
+                         + RefillText();
+                return;
+            }
+        }
+
+        if (window == 0 || GameWindow.Bounds(window) is not { } bounds)
+        {
+            Status = "fills a screen — waiting to find the game window";
+            return;
+        }
+
+        if (GameWindow.IsMinimised(window))
+        {
+            Status = "fills a screen — waiting, the window is minimised";
+            return;
+        }
+
+        var screens = GameWindow.Screens();
+        var index = WindowDock.FillScreen(screens, _config.RenderProfileFor(contentId).WindowFillScreen, bounds);
+        if (index < 0)
+        {
+            Status = "fills a screen — no screen found";
+            return;
+        }
+
+        var work = screens[index].Work;
+        if (WindowDock.FillsAlready(GameWindow.IsMaximised(window), bounds, work))
+        {
+            _filledFor = contentId;
+            _wasMaximised = true;
+            _log.Info($"Window dock: the window already fills screen {index + 1} — nothing to do");
+            return;
+        }
+
+        if (_fillTries >= MaxFillTries)
+        {
+            Status = $"fills a screen — the window would not maximise on screen {index + 1} ({MaxFillTries} tries); left as it is";
+            return;
+        }
+
+        _fillTries++;
+        if (!GameWindow.Maximise(window, WindowDock.RestBox(work)))
+        {
+            Status = $"fills a screen — the window did not maximise (try {_fillTries} of {MaxFillTries})";
+            return;
+        }
+
+        _filledFor = contentId;
+        _wasMaximised = true;
+        var (nowWidth, nowHeight) = GameWindow.PictureSize(window);
+        _log.Info($"Window dock: maximised the window on screen {index + 1} (picture {width}x{height} -> {nowWidth}x{nowHeight})");
+    }
+
+    private string RefillText() =>
+        _refills == 0 ? string.Empty : $"; maximised again {_refills} time(s) after the game resized it";
 
     private string MinimumText()
     {

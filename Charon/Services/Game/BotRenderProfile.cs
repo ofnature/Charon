@@ -87,6 +87,12 @@ public sealed unsafe class BotRenderProfile : IDisposable
     /// it has not this session.</summary>
     public DateTime? PictureChangedUtc { get; private set; }
 
+    /// <summary>When the profile last wrote a game System option (turning down or putting back); null
+    /// when it never has. The game can resize its own window when one is written (seen 2026-12-20: a
+    /// maximised window came back un-maximised at the game's saved windowed size), which the window
+    /// dock's "fill a screen" watches for.</summary>
+    public DateTime? SettingsChangedUtc { get; private set; }
+
     /// <summary>In combat, or within the linger after it, as of the last update.</summary>
     public bool InCombat { get; private set; }
 
@@ -379,6 +385,7 @@ public sealed unsafe class BotRenderProfile : IDisposable
         try
         {
             _gameConfig.Set(GameOption[option], value);
+            SettingsChangedUtc = DateTime.UtcNow;
 
             // The renderer keeps its own copy of the resolution (see HoldResolution): set it too, so a
             // restore lands at once rather than waiting for System Configuration.

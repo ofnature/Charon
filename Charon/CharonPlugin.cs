@@ -286,6 +286,9 @@ public sealed class CharonPlugin : IDalamudPlugin
     private readonly BotRenderProfile _botRender;
     private readonly PerfRecorder _perf;
     private readonly WindowDockService _windowDock;
+    private readonly MeldGearReader _meldReader;
+    private readonly MeldPlannerView _meldView;
+    private DateTime _meldRefreshUtc;
     private readonly MoreClients _moreClients;
     private readonly WindowTitleService _windowTitle;
     private readonly PingDtr _pingDtr;
@@ -711,7 +714,7 @@ public sealed class CharonPlugin : IDalamudPlugin
             () => _sprintStatus,
             () => $"{_nav.ProviderName}: {(_nav.IsAvailable ? "ready" : "not ready/installed")}"
                   + $" · path {(_nav.IsPathRunning ? "running" : "idle")}",
-            () => $"chests: {_chests.Status} · ATM: {_qte.Status} · saddlebag: {_saddlebag.Status} · commend: {_commend.Status} · turn-in: {_turnIn.Status} · talk: {_textAdvance.Status} · cutscene: {_cutsceneSkipper!.Status} · cursor: {(_config.CursorFinderEnabled || _config.CursorDotEnabled ? _cursorFinder!.Status : "off")} · spawns: {_spawnScanner.Status} · quick kill: {_quickKill.Status} · chest search: {_chestSearch!.Status} · DD: {_ddReader.Status} · ESP: {(_ddEsp!.IsOpen ? _ddEsp.Status : "closed")} · spots: {_palaceSpots.Status} · trap avoid: {_trapAvoid!.Status} · pomanders: {_pomanders.Status} · aetherpool: {_aetherpool.Status} · auto pomander: {_autoPomander!.Status} · retainer gear: {_retainerGear.Status} · entrust: {_entruster.Status} · dock: {(_config.EdgeDockEnabled || _config.MainWindowMinimized ? _edgeDock!.Status : "off")}",
+            () => $"chests: {_chests.Status} · ATM: {_qte.Status} · saddlebag: {_saddlebag.Status} · commend: {_commend.Status} · turn-in: {_turnIn.Status} · talk: {_textAdvance.Status} · cutscene: {_cutsceneSkipper!.Status} · cursor: {(_config.CursorFinderEnabled || _config.CursorDotEnabled ? _cursorFinder!.Status : "off")} · spawns: {_spawnScanner.Status} · quick kill: {_quickKill.Status} · chest search: {_chestSearch!.Status} · DD: {_ddReader.Status} · ESP: {(_ddEsp!.IsOpen ? _ddEsp.Status : "closed")} · spots: {_palaceSpots.Status} · palantir: {_palaceSpots.PalantirStatus} · trap avoid: {_trapAvoid!.Status} · pomanders: {_pomanders.Status} · aetherpool: {_aetherpool.Status} · auto pomander: {_autoPomander!.Status} · retainer gear: {_retainerGear.Status} · entrust: {_entruster.Status} · dock: {(_config.EdgeDockEnabled || _config.MainWindowMinimized ? _edgeDock!.Status : "off")}",
             () => _lootWatcher.Status,
             // Reading the line IS the refresh: the reader is lazy (nothing local polls it — it
             // exists for IPC), so without this nudge Debug would say "not read yet" forever.
@@ -785,6 +788,9 @@ public sealed class CharonPlugin : IDalamudPlugin
         _mainWindow.DrawCampBody = DrawCampPanel;
         _mainWindow.CampStatus = () => _camp.Status;
         _mainWindow.CampLive = () => _camp.Driving || _camp.Camping;
+        _meldReader = new MeldGearReader(dataManager, objectTable, log);
+        _meldView = new MeldPlannerView(_meldReader, _config, SaveConfig);
+        _mainWindow.Melds = _meldView;
 
         _fcChestWindow = new FcChestWindow(_config, SaveConfig, _fcChest);
         _windowSystem.AddWindow(_fcChestWindow);
@@ -1701,6 +1707,13 @@ public sealed class CharonPlugin : IDalamudPlugin
         _botRender.Update(now); // after the frame watch: it reads the focus state from there
         _perf.Update(framework, now);
         _windowDock.Update(now);
+
+        // The meld planner's gear read: every 2s, only while its page has been drawn in the last 5s.
+        if (now - _meldView.LastDrawUtc < TimeSpan.FromSeconds(5) && now >= _meldRefreshUtc)
+        {
+            _meldRefreshUtc = now + TimeSpan.FromSeconds(2);
+            _meldReader.Refresh();
+        }
         _moreClients.Update();
         _windowTitle.Update(now);
         _pingDtr.Update();

@@ -17,6 +17,7 @@ namespace Charon.Services.Game;
 public static class GameWindow
 {
     private const int ShowNoActivate = 4;
+    private const int ShowMaximised = 3;
     private const int ShowRestore = 9;
     private const uint PrimaryMonitor = 0x1;
     private const uint NoMove = 0x0002;
@@ -96,6 +97,24 @@ public static class GameWindow
     private static extern bool SetForegroundWindow(nint window);
 
     public static bool IsMinimised(nint window) => window != 0 && IsIconic(window);
+
+    public static bool IsMaximised(nint window) => window != 0 && IsZoomed(window);
+
+    /// <summary>Maximises the window on the screen that <paramref name="rest"/> lies on: the window is
+    /// put there un-maximised first (Windows maximises onto the screen its ordinary rectangle is on).
+    /// Maximising brings a window to the front, so the window that had the focus is given it back.</summary>
+    public static bool Maximise(nint window, Box rest)
+    {
+        if (window == 0)
+            return false;
+        var front = GetForegroundWindow();
+        LeaveMaximised(window);
+        SetWindowPos(window, 0, rest.Left, rest.Top, rest.Width, rest.Height, NoZOrder | NoActivate);
+        ShowWindow(window, ShowMaximised);
+        if (front != 0 && front != window && GetForegroundWindow() == window)
+            SetForegroundWindow(front);
+        return IsZoomed(window);
+    }
 
     /// <summary>The size of the picture inside the window's frame, or (0, 0) when it cannot be read.</summary>
     public static (int Width, int Height) PictureSize(nint window) =>

@@ -51,6 +51,7 @@ public sealed class MainWindow : Window
         Camp,
         FcChest,
         Gear,
+        Melds,
         Collect,
         Loot,
         TrustedList,
@@ -93,6 +94,9 @@ public sealed class MainWindow : Window
 
     /// <summary>A camp is up on this box (driving one, or staying at one).</summary>
     public Func<bool>? CampLive { get; set; }
+
+    /// <summary>The meld planner page (FLEET -> Melds), wired from the plugin.</summary>
+    public MeldPlannerView? Melds { get; set; }
     private readonly Action _save;
 
     /// <summary>The retainer plans and the item catalog, shared with the board and the bell overlay.</summary>
@@ -622,6 +626,8 @@ public sealed class MainWindow : Window
             _section = Section.FcChest;
         if (SidebarTab.Draw("Gear", FontAwesomeIcon.Tshirt, _section == Section.Gear))
             _section = Section.Gear;
+        if (SidebarTab.Draw("Melds", FontAwesomeIcon.Cubes, _section == Section.Melds))
+            _section = Section.Melds;
         if (SidebarTab.Draw("Collect", FontAwesomeIcon.Gem, _section == Section.Collect))
             _section = Section.Collect;
         if (SidebarTab.Draw("Loot", FontAwesomeIcon.Dice, _section == Section.Loot))
@@ -701,6 +707,7 @@ public sealed class MainWindow : Window
             case Section.Camp: DrawCampSection(); break;
             case Section.FcChest: DrawFcChestSection(); break;
             case Section.Gear: DrawGearSection(); break;
+            case Section.Melds: DrawMeldsSection(); break;
             case Section.Collect: DrawCollectSection(); break;
             case Section.Loot: DrawLootSection(); break;
             case Section.TrustedList: DrawTrustedSection(); break;
@@ -4147,6 +4154,7 @@ public sealed class MainWindow : Window
                 : $"Archive and clear dalamud.log now (it is {LogCleanup.Size(size)}).");
         }
         DrawStatusLine(_logCleaner.Status, CharonTheme.TextDim);
+        DrawStatusLine(_logCleaner.WriteStatus, _logCleaner.NotWriting ? CharonTheme.StatusRed : CharonTheme.TextDim);
     }
 
     private void DrawLogQuietBlock()
@@ -5123,7 +5131,7 @@ public sealed class MainWindow : Window
     }
 
     private static readonly string[] WindowModeLabels =
-        ["Off", "Always docked (stays small)", "Swap (small until clicked)"];
+        ["Off", "Always docked (stays small)", "Swap (small until clicked)", "Fill a screen (maximised at login)"];
 
     /// <summary>This character's place in the window dock, and how many slots the dock has.</summary>
     private void DrawWindowDock(ulong contentId, CharonConfig.RenderProfileSetting setting)
@@ -5136,7 +5144,11 @@ public sealed class MainWindow : Window
                                + "strip down the right-hand side.\n\n"
                                + "Always docked: this toon's window stays in a small slot. For a bot.\n"
                                + "Swap: small until you click it, then it takes the main region and the\n"
-                               + "window that was there drops into the free slot.\n\n"
+                               + "window that was there drops into the free slot.\n"
+                               + "Fill a screen: no part in the dock. When this character logs in, its\n"
+                               + "window is maximised on the screen you pick, then left alone. For a toon\n"
+                               + "you play: every client on a PC shares one saved window size, so a client\n"
+                               + "started after a docked one closed comes up small.\n\n"
                                + "A small window really is rendered small, which is what frees video memory\n"
                                + "(about 215 MB less at 960x540 than at 1920x1009, measured). The price is a\n"
                                + "short hitch when two windows swap. Turning it off, logging out or unloading\n"
@@ -5153,6 +5165,28 @@ public sealed class MainWindow : Window
             }
         }
 
+        if (mode == (int)DockMode.Fill && contentId != 0)
+        {
+            RefreshDockScreens();
+            setting.WindowFillScreen = ScreenCombo("Screen to fill (this character)##windowdock", setting.WindowFillScreen);
+            CharonTheme.HelpMarker("Each screen is named by where it sits (left, centre, right; upper or lower\n"
+                                   + "when screens are stacked). Automatic fills whichever screen the window is\n"
+                                   + "on when the character logs in.");
+            if (ImGui.SmallButton("Use the screen this window is on now##windowdock"))
+            {
+                var here = WindowDock.FillScreen(GameWindow.Screens(), WindowDock.Auto,
+                    GameWindow.Bounds(System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle));
+                if (here >= 0)
+                {
+                    setting.WindowFillScreen = here;
+                    _save();
+                }
+            }
+
+            CharonTheme.HelpMarker("Drag the game window onto the screen you want, then press this. No need\n"
+                                   + "to work out which screen is which.");
+        }
+
         var slots = WindowDock.ClampSlots(_config.WindowDockSlots);
         ImGui.SetNextItemWidth(260f);
         if (ImGui.SliderInt("Dock slots (this PC)##windowdock", ref slots, WindowDock.MinSlots, WindowDock.MaxSlots))
@@ -5165,23 +5199,26 @@ public sealed class MainWindow : Window
                                + "is the four-client layout. A window already placed keeps its size until\n"
                                + "its next move.");
 
-        // The screens are re-read every couple of seconds: one may be unplugged while this is open.
-        if (DateTime.UtcNow >= _dockScreensUtc)
-        {
-            _dockScreensUtc = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-            var screens = GameWindow.Screens();
-            _dockScreenLabels = new[] { "Automatic" }
-                .Concat(Enumerable.Range(0, screens.Count).Select(i => WindowDock.ScreenLabel(screens, i)))
-                .ToArray();
-        }
-
+        RefreshDockScreens();
         _config.WindowDockMainScreen = ScreenCombo("Main region on (this PC)##windowdock", _config.WindowDockMainScreen);
         _config.WindowDockDockScreen = ScreenCombo("Dock on (this PC)##windowdock", _config.WindowDockDockScreen);
-        CharonTheme.HelpMarker("Screens are numbered left to right. Automatic puts the main region on the\n"
+        CharonTheme.HelpMarker("Each screen is named by where it sits. Automatic puts the main region on the\n"
                                + "primary screen and the dock on the screen to its right. Choose the same\n"
                                + "screen for both to get the strip layout.");
 
         DrawStatusLine(_windowDock.Status, CharonTheme.TextDim);
+    }
+
+    /// <summary>The screens are re-read every couple of seconds: one may be unplugged while this is open.</summary>
+    private void RefreshDockScreens()
+    {
+        if (DateTime.UtcNow < _dockScreensUtc)
+            return;
+        _dockScreensUtc = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        var screens = GameWindow.Screens();
+        _dockScreenLabels = new[] { "Automatic" }
+            .Concat(Enumerable.Range(0, screens.Count).Select(i => WindowDock.ScreenLabel(screens, i)))
+            .ToArray();
     }
 
     private DateTime _dockScreensUtc;
@@ -5309,6 +5346,17 @@ public sealed class MainWindow : Window
         ImGui.TextColored(change.StartsWith('-') ? CharonTheme.StatusGreen : CharonTheme.StatusYellow, change);
     }
 
+    private void DrawMeldsSection()
+    {
+        if (Melds == null)
+        {
+            ImGui.TextColored(CharonTheme.TextDim, "The meld planner is not wired.");
+            return;
+        }
+
+        Melds.Draw();
+    }
+
     private void DrawDebugSection()
     {
         DrawPageHeader("Debug");
@@ -5328,6 +5376,7 @@ public sealed class MainWindow : Window
         DrawStatusLine($"Duty pop: {_dutyPopStatus()}");
         DrawStatusLine($"Trade: {ScrambleIn(_tradeStatus())}");
         DrawStatusLine($"Gear: {_gearStatus()}");
+        DrawStatusLine($"Melds: {Melds?.Status ?? "not wired"}");
         DrawStatusLine($"Collect: {_collectStatus()}");
         DrawStatusLine($"Consumables: {_consumables.Status}");
         DrawStatusLine($"Fleet items: {_fleetItems.Status}");
@@ -5352,6 +5401,7 @@ public sealed class MainWindow : Window
         DrawStatusLine($"MSQ progress: {_msqProgress.Status}");
         DrawStatusLine($"Cast bar: {_castBar.Status}");
         DrawStatusLine($"Log cleaner: {_logCleaner.Status}");
+        DrawStatusLine($"Log file: {_logCleaner.WriteStatus}", _logCleaner.NotWriting ? CharonTheme.StatusRed : null);
         DrawStatusLine($"Log quiet: {_logQuiet.Status}");
         DrawStatusLine($"Camp: {ScrambleIn(CampStatus?.Invoke() ?? "not wired")}");
         DrawStatusLine($"Auto Busy: {ScrambleIn(_autoBusy.Status)} · fleet Busy: {(_autoBusy.FleetBusy.Count == 0 ? "none heard" : ScrambleIn(string.Join(", ", _autoBusy.FleetBusy)))}");

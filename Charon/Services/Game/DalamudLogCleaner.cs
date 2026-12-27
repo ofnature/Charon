@@ -40,7 +40,16 @@ public sealed class DalamudLogCleaner
     private int _busy;
     private volatile string _lastResult = "nothing cleared yet";
 
+    private readonly LogWriteCheck _writeCheck = new();
+    private string _marker = string.Empty;
+    private volatile bool _recheck;
+
     public string Status { get; private set; } = "off";
+
+    /// <summary>This client's own lines are not reaching dalamud.log (<see cref="LogWriteCheck"/>).</summary>
+    public bool NotWriting => _writeCheck.Verdict == LogWriteVerdict.NotWriting;
+
+    public string WriteStatus { get; private set; } = LogWriteCheck.Describe(LogWriteVerdict.Unknown, 0);
 
     public DalamudLogCleaner(IDalamudPluginInterface pluginInterface, Func<bool> enabled, XaSlaveSettings xaSlave,
         IPluginLog log)
@@ -72,6 +81,9 @@ public sealed class DalamudLogCleaner
 
     public void Update(DateTime nowUtc)
     {
+        // Whatever the cleaner's own switch says: a log nobody is writing is worth knowing about either way.
+        UpdateWriteCheck(nowUtc);
+
         if (!_enabled())
         {
             Status = $"automatic cleanup off — {_lastResult}";
@@ -96,6 +108,51 @@ public sealed class DalamudLogCleaner
             CleanNow("automatic");
     }
 
+    private void UpdateWriteCheck(DateTime nowUtc)
+    {
+        if (_recheck)
+        {
+            _recheck = false;
+            _writeCheck.Restart(nowUtc);
+        }
+
+        switch (_writeCheck.Next(nowUtc))
+        {
+            case LogWriteStep.Write:
+                _marker = $"Log file check {Environment.ProcessId}-{Guid.NewGuid():N}";
+                var line = $"{_marker}: Charon looks for this line in dalamud.log to see that it is being written.";
+                if (_writeCheck.Level == 0)
+                    _log.Information(line);
+                else if (_writeCheck.Level == 1)
+                    _log.Warning(line);
+                else
+                    _log.Error(line);
+                break;
+
+            case LogWriteStep.Look:
+                _writeCheck.Answer(MarkerInFile(), nowUtc);
+                WriteStatus = LogWriteCheck.Describe(_writeCheck.Verdict, CurrentSize())
+                              + (_writeCheck.Verdict == LogWriteVerdict.Unknown
+                                  ? string.Empty
+                                  : $" (checked {DateTime.Now:HH:mm})");
+                break;
+        }
+    }
+
+    /// <summary>Is the marker line in the end of the file? Null when the file cannot be read.</summary>
+    private bool? MarkerInFile()
+    {
+        try
+        {
+            return File.Exists(_logPath) && LogWriteCheck.Contains(ReadTail(_logPath, (int)LogCleanup.MiB), _marker);
+        }
+        catch (Exception ex)
+        {
+            _log.Debug("Log cleaner: could not read the log file for the write check: {0}", ex.Message);
+            return null;
+        }
+    }
+
     /// <summary>Archive and clear now, on a worker thread. False when a clear is already running.</summary>
     public bool CleanNow(string why = "by hand")
     {
@@ -117,6 +174,7 @@ public sealed class DalamudLogCleaner
             {
                 Volatile.Write(ref _busy, 0);
                 _nextCheckUtc = DateTime.MinValue; // show the new size at once
+                _recheck = true; // a full log that was cleared is being written again
             }
         });
         return true;

@@ -14,6 +14,11 @@ public enum DockMode
 
     /// <summary>In a small dock slot until clicked, then swapped into the main region.</summary>
     Swap = 2,
+
+    /// <summary>Maximised on one screen when the character logs in, then left alone. No part in the
+    /// dock: for a client a person plays, which the game may have started at a docked client's size
+    /// (every client on a PC shares one saved window size).</summary>
+    Fill = 3,
 }
 
 /// <summary>Where Charon last put this client's window.</summary>
@@ -110,18 +115,56 @@ public static class WindowDock
         return 0;
     }
 
-    /// <summary>"Screen 2 (centre), 1920x1032" — for the settings combo.</summary>
+    /// <summary>"Screen 2 (centre, upper), 1920x1032" — for the settings combo. The words come from where
+    /// the screen SITS, not from its number, so a desk with stacked screens reads right too.</summary>
     public static string ScreenLabel(IReadOnlyList<Screen> screens, int index)
     {
-        var where = screens.Count switch
-        {
-            1 => string.Empty,
-            2 => index == 0 ? " (left)" : " (right)",
-            3 => index == 0 ? " (left)" : index == 1 ? " (centre)" : " (right)",
-            _ => string.Empty,
-        };
+        var position = Position(screens, index);
+        var where = position.Length > 0 ? $" ({position})" : string.Empty;
         var work = screens[index].Work;
         return $"Screen {index + 1}{where}{(screens[index].Primary ? ", primary" : string.Empty)}, {work.Width}x{work.Height}";
+    }
+
+    /// <summary>
+    /// Where a screen sits among the others, in words: its column (left / centre / right) and, when
+    /// screens are stacked in that column, its place in the stack (upper / lower). Screens are in one
+    /// column when their centres are less than half a screen apart sideways. Empty for a single screen.
+    /// </summary>
+    public static string Position(IReadOnlyList<Screen> screens, int index)
+    {
+        var columns = new List<List<int>>();
+        foreach (var i in Enumerable.Range(0, screens.Count).OrderBy(i => screens[i].Work.Centre.X))
+        {
+            var work = screens[i].Work;
+            var column = columns.FirstOrDefault(c =>
+                Math.Abs(screens[c[0]].Work.Centre.X - work.Centre.X) < Math.Min(screens[c[0]].Work.Width, work.Width) / 2);
+            if (column == null)
+                columns.Add(column = new List<int>());
+            column.Add(i);
+        }
+
+        var at = columns.FindIndex(c => c.Contains(index));
+        if (at < 0)
+            return string.Empty;
+
+        var across = columns.Count switch
+        {
+            1 => string.Empty,
+            2 => at == 0 ? "left" : "right",
+            3 => at == 0 ? "left" : at == 1 ? "centre" : "right",
+            _ => at == 0 ? "far left" : at == columns.Count - 1 ? "far right" : $"column {at + 1} of {columns.Count}",
+        };
+
+        var stack = columns[at].OrderBy(i => screens[i].Work.Top).ToList();
+        var row = stack.IndexOf(index);
+        var down = stack.Count switch
+        {
+            1 => string.Empty,
+            2 => row == 0 ? "upper" : "lower",
+            _ => row == 0 ? "top" : row == stack.Count - 1 ? "bottom" : "middle",
+        };
+
+        return across.Length > 0 && down.Length > 0 ? $"{across}, {down}" : across + down;
     }
 
     /// <summary>One screen: the main region on the left, the slots stacked down the right. The last
@@ -224,6 +267,64 @@ public static class WindowDock
     public static bool HoldSwapIn(bool renderTurnedDown, TimeSpan? sinceRenderChange, TimeSpan waited) =>
         waited < RenderWaitLimit
         && (renderTurnedDown || sinceRenderChange is { } since && since < RenderSettle);
+
+    /// <summary>
+    /// The screen a <see cref="DockMode.Fill"/> window is maximised on: the chosen one while it is
+    /// plugged in, else (Automatic, or a screen that is gone) the screen the window's centre is on,
+    /// else the primary, else the first. -1 with no screens at all.
+    /// </summary>
+    public static int FillScreen(IReadOnlyList<Screen> screens, int choice, Box? window)
+    {
+        if (screens.Count == 0)
+            return -1;
+        if (choice >= 0 && choice < screens.Count)
+            return choice;
+
+        if (window is { } w)
+        {
+            var (x, y) = w.Centre;
+            for (var i = 0; i < screens.Count; i++)
+            {
+                if (screens[i].Work.Contains(x, y))
+                    return i;
+            }
+        }
+
+        for (var i = 0; i < screens.Count; i++)
+        {
+            if (screens[i].Primary)
+                return i;
+        }
+
+        return 0;
+    }
+
+    /// <summary>Where a window is put, un-maximised, just before it is maximised on a screen: Windows
+    /// maximises a window on the screen its ordinary rectangle is on. Three quarters of the screen,
+    /// centred - also the size the window takes if the player later un-maximises it.</summary>
+    public static Box RestBox(Box work) =>
+        new(work.Left + work.Width / 8, work.Top + work.Height / 8, work.Width * 3 / 4, work.Height * 3 / 4);
+
+    /// <summary>A maximised window already on the wanted screen needs nothing done.</summary>
+    public static bool FillsAlready(bool maximised, Box window, Box work)
+    {
+        var (x, y) = window.Centre;
+        return maximised && work.Contains(x, y);
+    }
+
+    /// <summary>How long after the render profile writes a game setting an un-maximise is put down to the
+    /// game rather than the player.</summary>
+    public static readonly TimeSpan GameResizeWindow = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// A filled window that has just stopped being maximised was un-maximised BY THE GAME when the render
+    /// profile wrote a setting moments before: the game then resizes its window to its saved windowed size
+    /// (seen 2026-12-20 on Korha). Anything else is the player's doing and is left alone.
+    /// </summary>
+    public static bool GameUnmaximised(bool wasMaximised, bool maximised, DateTime? settingsChangedUtc, DateTime nowUtc) =>
+        wasMaximised && !maximised
+        && settingsChangedUtc is { } changed
+        && nowUtc >= changed && nowUtc - changed <= GameResizeWindow;
 
     /// <summary>What this client's window should do now.</summary>
     /// <param name="focused">This client's window has the keyboard focus.</param>

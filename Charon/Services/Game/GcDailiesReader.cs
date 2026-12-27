@@ -175,10 +175,10 @@ public sealed unsafe class GcDailiesReader
                 // the company could never make means this row was read too early (which is what produced numbers
                 // that overflowed a total during a config save). Skip it and say so, rather than carry it into the
                 // page where it would read as a real request.
-                if (row.NumRequested is < 0 or > GcRequests.MaxRequested)
+                if (row.NumRequestedShort is < 0 or > GcRequests.MaxRequested)
                 {
                     _log.Debug("[GC] row read before the board was ready, skipped: pos={0} id={1} requested={2}",
-                        row.Position, row.ItemId, row.NumRequested);
+                        row.Position, row.ItemId, row.NumRequestedShort);
                     continue;
                 }
 
@@ -190,7 +190,7 @@ public sealed unsafe class GcDailiesReader
                     GcDailies.JobFor(row.Position),
                     row.ItemId,
                     name,
-                    row.NumRequested,
+                    row.NumRequestedShort,
                     row.ExpReward,
                     row.SealReward,
                     row.NumPossessed,

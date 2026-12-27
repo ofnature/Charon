@@ -451,6 +451,10 @@ public sealed class CharonConfig : IPluginConfiguration
     /// file are both per machine). The import button stays available — it is idempotent.</summary>
     public bool PalacePalImported { get; set; }
 
+    /// <summary>Take the trap and hoard spots Palantir (the crowdsourced successor to Palace Pal) has
+    /// synced on this client into Charon's own spots, and share them with the fleet. Reads its file only.</summary>
+    public bool PalantirImportEnabled { get; set; } = true;
+
     /// <summary>Open the variant route guide once on entering a variant dungeon (closing it sticks for the run).</summary>
     public bool VariantGuideEnabled { get; set; } = true;
 
@@ -567,6 +571,27 @@ public sealed class CharonConfig : IPluginConfiguration
     /// enough to be safe with a wide margin and late enough to be rare.</summary>
     public int AfkGuardThresholdSeconds { get; set; } = 600;
 
+    /// <summary>
+    /// The meld planner's stat goals for crafters and gatherers, as character totals (0 = no goal), and
+    /// whether to plan overmeld sockets. Per launcher folder, like every plain field here: the goals are
+    /// the player's, not a character's. Gatherer defaults = the 7.4-7.58 breakpoints.
+    /// </summary>
+    public sealed class MeldGoals
+    {
+        public int Craftsmanship { get; set; }
+        public int Control { get; set; }
+        public int Cp { get; set; }
+        public int Gathering { get; set; } = 5886;
+        public int Perception { get; set; } = 5090;
+        public int Gp { get; set; } = 1000;
+        public bool Overmelds { get; set; } = true;
+
+        public Features.Gear.Meld.MeldTargets ToTargets() => new(Craftsmanship, Control, Cp, Gathering, Perception, Gp);
+    }
+
+    /// <summary>Meld planner goals (FLEET -> Melds). New field: no migration needed.</summary>
+    public MeldGoals Melds { get; set; } = new();
+
     /// <summary>One character's bot render profile. A new entry is OFF with every part ticked, so
     /// switching it on gives the whole profile.</summary>
     public sealed class RenderProfileSetting
@@ -583,9 +608,13 @@ public sealed class CharonConfig : IPluginConfiguration
         public int ResolutionPercent { get; set; } = Features.Tweaks.BotRenderPolicy.DefaultResolutionPercent;
 
         /// <summary>This character's part in the window dock (<see cref="Features.Tweaks.DockMode"/>:
-        /// 0 off, 1 always docked, 2 swaps into the main region when clicked). Independent of
-        /// <see cref="Enabled"/>.</summary>
+        /// 0 off, 1 always docked, 2 swaps into the main region when clicked, 3 maximised on a screen at
+        /// login). Independent of <see cref="Enabled"/>.</summary>
         public int WindowMode { get; set; }
+
+        /// <summary>For window mode 3: the screen to fill, counted left to right; -1 = the screen the
+        /// window is on when the character logs in.</summary>
+        public int WindowFillScreen { get; set; } = Features.Tweaks.WindowDock.Auto;
     }
 
     /// <summary>How many small slots the window dock has down the right of the screen. One layout per
