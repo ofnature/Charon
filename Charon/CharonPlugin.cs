@@ -31,7 +31,7 @@ namespace Charon;
 
 public sealed class CharonPlugin : IDalamudPlugin
 {
-    public const string PluginVersion = "0.1.81";
+    public const string PluginVersion = "0.1.82";
     private const string CommandName = "/charon";
 
     /// <summary>
